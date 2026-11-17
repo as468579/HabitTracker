@@ -313,7 +313,17 @@ export default function TrackerApp() {
                 </View>
                 <Text style={s.eyebrow}>HabitTracker</Text>
               </View>
-              <View style={[s.row, { gap: 10 }]}>
+              <View
+                style={[
+                  s.row,
+                  {
+                    gap: 10,
+                    flex: 1,
+                    flexWrap: "wrap",
+                    justifyContent: "flex-end",
+                  },
+                ]}
+              >
                 <ThemeToggle />
                 <View style={s.dateChip}>
                   <Icon name="calendar" size={14} color={C.muted} />
@@ -1057,7 +1067,9 @@ function TaskEditor({
   );
   const [error, setError] = useState("");
   const existing = task && task !== "new" ? task : null;
-  const [newId] = useState(() => `task-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`);
+  const [newId] = useState(
+    () => `task-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
+  );
 
   return (
     <Modal

@@ -152,33 +152,48 @@ export function useThemedStyles<T>(
 
 export function ThemeToggle() {
   const { mode, setMode, error, theme, ui } = useAppearance();
-  const night = mode === "night";
   return (
     <View>
-      <Pressable
-        accessibilityRole="switch"
-        accessibilityState={{ checked: night }}
-        aria-checked={night}
-        accessibilityLabel="Night mode"
-        accessibilityHint={night ? "切換至 Bright mode" : "切換至 Night mode"}
-        onPress={() => setMode(night ? "bright" : "night")}
-        style={({ pressed }) => [
-          ui.secondaryButton,
-          {
-            flexDirection: "row",
-            gap: 7,
-            minHeight: 44,
-            opacity: pressed ? 0.7 : 1,
-          },
-        ]}
-      >
-        <Feather
-          name={night ? "moon" : "sun"}
-          size={16}
-          color={theme.colors.green}
-        />
-        <Text style={ui.link}>{night ? "Night" : "Bright"}</Text>
-      </Pressable>
+      <View style={{ flexDirection: "row", gap: 6 }}>
+        {(["bright", "night"] as const).map((value) => {
+          const selected = mode === value;
+          const label = value === "bright" ? "Bright" : "Night";
+          return (
+            <Pressable
+              key={value}
+              accessibilityRole="button"
+              accessibilityState={{ selected }}
+              aria-pressed={selected}
+              accessibilityLabel={`${label} mode`}
+              onPress={() => setMode(value)}
+              style={({ pressed }) => [
+                ui.secondaryButton,
+                {
+                  flexDirection: "row",
+                  gap: 6,
+                  minHeight: 44,
+                  paddingHorizontal: 10,
+                  borderWidth: 1,
+                  borderColor: selected
+                    ? theme.colors.green
+                    : theme.colors.line,
+                  backgroundColor: selected
+                    ? theme.colors.mint
+                    : theme.colors.surface,
+                  opacity: pressed ? 0.7 : 1,
+                },
+              ]}
+            >
+              <Feather
+                name={value === "bright" ? "sun" : "moon"}
+                size={16}
+                color={selected ? theme.colors.green : theme.colors.muted}
+              />
+              <Text style={selected ? ui.link : ui.label}>{label}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
       {error && (
         <Text
           accessibilityRole="alert"
