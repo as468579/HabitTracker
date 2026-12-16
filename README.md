@@ -1,5 +1,7 @@
 # HabitTracker — 使用說明
 
+**[System Design Document (English)](docs/SYSTEM-DESIGN.md)** — 本文記錄 Ubuntu 版本的架構與 Dev／Prod 差異。GitHub 程式基準 `ed24fcf` 與下方部分使用說明仍對應早期 Sites／D1 版本。
+
 設定每日、每週、每月任務，用總覽、活躍方格與日曆追蹤完成情況。支援 iPhone 加入主畫面（PWA）。
 
 [開啟 HabitTracker](https://habittracker.beneficiallapwing1.chatgpt.site/)

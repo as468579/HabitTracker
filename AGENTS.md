@@ -1,5 +1,9 @@
 This is an Expo/React Native mobile application. Prioritize mobile-first patterns, performance, and cross-platform compatibility.
 
+## Design documentation
+
+- Write all design documents in English, including headings, diagrams, tables, captions, and future revisions. Preserve verbatim source material such as runtime prompts, UI strings, and test inputs in its original language, with English context.
+
 ## UI consistency
 
 - All pages share the Bright/Night neutral/green themes in `src/theme.ts`, accessed through `src/Appearance.tsx`. Reuse their colors, spacing, typography, radii, and `ui` styles for cards, controls, inputs, and dialogs.
