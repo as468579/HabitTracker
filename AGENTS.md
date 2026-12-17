@@ -2,6 +2,8 @@ This is an Expo/React Native mobile application. Prioritize mobile-first pattern
 
 ## Design documentation
 
+- Follow [the approved design doc template](docs/templates/DESIGN-DOC.md) for every new or revised design document. Keep the 11 sections in order and repeat the seven-part decision block for each major choice. Replace the writing prompts with project-specific content.
+- Focus on decisions, alternatives, rationale, trade-offs, consequences, and revisit criteria. Keep implementation snapshots, code listings, and deployment instructions in separate documents.
 - Write all design documents in English, including headings, diagrams, tables, captions, and future revisions. Preserve verbatim source material such as runtime prompts, UI strings, and test inputs in its original language, with English context.
 
 ## UI consistency
