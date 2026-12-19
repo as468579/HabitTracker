@@ -14,6 +14,8 @@ const server = path.join(output, "server");
 fs.mkdirSync(server, { recursive: true });
 for (const [source, name] of [
   ["src/domain.ts", "domain.js"],
+  ["src/bonuses.ts", "bonuses.js"],
+  ["src/shop.ts", "shop.js"],
   ["src/expenses.ts", "expenses.js"],
   ["server/records-api.ts", "records-api.js"],
 ]) {
@@ -25,7 +27,9 @@ for (const [source, name] of [
       },
     })
     .outputText.replaceAll("../src/domain.ts", "./domain.js")
-    .replaceAll("../src/expenses.ts", "./expenses.js");
+    .replaceAll("../src/expenses.ts", "./expenses.js")
+    .replaceAll("./bonuses.ts", "./bonuses.js")
+    .replaceAll("./shop.ts", "./shop.js");
   fs.writeFileSync(path.join(server, name), code);
 }
 fs.writeFileSync(

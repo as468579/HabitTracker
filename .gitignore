@@ -30,8 +30,18 @@ yarn-error.*
 .DS_Store
 *.pem
 
-# local env files
+# Local configuration and databases
 .env*.local
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.env
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+/.agents/handoff.local.md
 
 # typescript
 *.tsbuildinfo
@@ -41,4 +51,4 @@ yarn-error.*
 /android
 /.sites/
 /artifacts/
-.env.openclaw.local
+/data/

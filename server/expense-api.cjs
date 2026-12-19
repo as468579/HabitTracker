@@ -1,4 +1,4 @@
-const { config, interpretExpense } = require("./openclaw.cjs");
+const hermes = require("./hermes.cjs");
 const { Buffer } = require("node:buffer");
 function json(res, status, value) {
   res.writeHead(status, {
@@ -8,7 +8,8 @@ function json(res, status, value) {
   });
   res.end(JSON.stringify(value));
 }
-function createExpenseApi() {
+function createExpenseApi(env = process.env) {
+  const options = { env: { ...env, APP_ENV: "dev" }, userId: "local-preview" };
   const inFlight = new Set();
   return async function handle(req, res) {
     const route = new URL(req.url, "http://localhost").pathname;
@@ -22,11 +23,11 @@ function createExpenseApi() {
       return true;
     }
     if (route === "/api/expenses/status" && req.method === "GET") {
-      try {
-        json(res, 200, { configured: !!config(), provider: "openclaw" });
-      } catch {
-        json(res, 200, { configured: false, provider: "openclaw" });
-      }
+      json(res, 200, {
+        configured: await hermes.status(options),
+        provider: "hermes",
+        inlineHistory: true,
+      });
       return true;
     }
     if (route !== "/api/expenses/chat" || req.method !== "POST") {
@@ -69,13 +70,11 @@ function createExpenseApi() {
       }
       inFlight.add(requestId);
       acquired = true;
-      const result = await interpretExpense(body);
+      const result = await hermes.interpretExpense(body, options);
       json(res, 200, result);
     } catch (error) {
       json(res, error.status || 502, {
-        error: error.status
-          ? error.message
-          : "OpenClaw 回應無法驗證，尚未記帳。",
+        error: error.status ? error.message : "Hermes 回應無法驗證，尚未記帳。",
       });
     } finally {
       if (acquired) inFlight.delete(requestId);

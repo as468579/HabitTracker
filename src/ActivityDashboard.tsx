@@ -46,7 +46,9 @@ export default function ActivityDashboard({
 }: Props) {
   const { theme, styles: styles } = useThemedStyles(createStyles);
   const heatColors = theme.heatmap;
-  const [month, setMonth] = useState(() => periodStart(today, "monthly"));
+  const [month, setMonth] = useState(() =>
+    periodStart(selectedDate, "monthly"),
+  );
   const [wide, setWide] = useState(false);
   const [gridWidth, setGridWidth] = useState(300);
   const heatScroll = useRef<ComponentRef<typeof ScrollView>>(null);
@@ -474,6 +476,11 @@ export default function ActivityDashboard({
                     ]}
                   >
                     {task.title}
+                    <Text
+                      style={[styles.caption, { color: theme.colors.green }]}
+                    >
+                      {`\n完成可得 ${task.coins ?? 0} coins`}
+                    </Text>
                   </Text>
                   <Text style={styles.category}>{task.category}</Text>
                 </Pressable>

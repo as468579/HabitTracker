@@ -19,10 +19,14 @@ import { WebAppPanel } from "./WebAppSupport";
 import ActivityDashboard from "./ActivityDashboard";
 import ExpenseChat from "./ExpenseChat";
 import AppearanceSettings from "./AppearanceSettings";
+import CoinsPanel from "./CoinsPanel";
+import TaskCalendar from "./TaskCalendar";
+import ShopPage from "./ShopPage";
+import { resetTasksAndCoins } from "./shop";
 import type { AppTheme, UiStyles } from "./theme";
 import { useThemedStyles, ThemeToggle } from "./Appearance";
-import { useCloudStore } from "./useCloudStore";
-import { httpTransport } from "./cloud-store";
+
+import { useTrackerSession } from "./TrackerSession";
 import { Feather } from "@expo/vector-icons";
 import Svg, { Circle } from "react-native-svg";
 import {
@@ -33,14 +37,14 @@ import {
   frequencies,
   Frequency,
   isDone,
+  localDate,
   periodStart,
-  readStore,
   shiftPeriod,
   stats,
-  Store,
   streak,
   Task,
-  toggleTask,
+  toggleTaskInStore,
+  validTaskCoins,
 } from "./domain";
 
 function getCategoryStyles(theme: AppTheme): Record<
@@ -58,9 +62,12 @@ function getCategoryStyles(theme: AppTheme): Record<
     生活: { ...theme.categories.生活, icon: "sun" },
   };
 }
-const taskTransport = httpTransport<Store>("tasks", readStore);
-const emptyTasks: Store = { version: 1, tasks: [], demo: false };
-type Tab = "dashboard" | "tasks" | "expenses" | "settings";
+const appLabel =
+  typeof document !== "undefined" &&
+  document.documentElement.dataset.environment === "dev"
+    ? "HabitTracker DEV"
+    : "HabitTracker";
+type Tab = "dashboard" | "stats" | "expenses" | "shop" | "settings";
 function Icon({
   name,
   size = 20,
@@ -89,6 +96,7 @@ function Button({
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityLabel={title}
       onPress={onPress}
       style={({ pressed }) => [
         s.button,
@@ -173,24 +181,48 @@ export default function TrackerApp() {
   const categoryStyle = getCategoryStyles(theme);
   const { width } = useWindowDimensions();
   const desktop = width >= 1000;
+  const [keyboardHeight, setKeyboardHeight] = useState<number>();
+  useEffect(() => {
+    if (Platform.OS !== "web" || desktop) return;
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    const resize = () =>
+      setKeyboardHeight(
+        viewport.scale === 1 && window.innerHeight - viewport.height > 100
+          ? viewport.height
+          : undefined,
+      );
+    viewport.addEventListener("resize", resize);
+    return () => viewport.removeEventListener("resize", resize);
+  }, [desktop]);
   const roomy = width >= 700;
-  const cloud = useCloudStore(taskTransport, emptyTasks);
+  const { expenses, cloud, homeFrequency, setHomeFrequency } =
+    useTrackerSession();
   const { data: store, ready, error: storageError } = cloud;
   const loadFailed = cloud.blocked || cloud.busy;
   const [today, setToday] = useState(new Date());
   const params = useLocalSearchParams<{ tab?: string }>();
   const tab: Tab =
-    params.tab === "tasks" ||
+    params.tab === "stats" ||
     params.tab === "settings" ||
+    params.tab === "shop" ||
     params.tab === "expenses"
       ? params.tab
       : "dashboard";
-  const setTab = (next: Tab) => router.setParams({ tab: next });
-  const [frequency, setFrequency] = useState<Frequency>("daily");
+  const setTab = (next: Tab) => {
+    if (next !== tab) router.push({ pathname: "/", params: { tab: next } });
+  };
+  const [statsFrequency, setStatsFrequency] = useState<Frequency>("daily");
+  const frequency = tab === "stats" ? statsFrequency : homeFrequency;
+  const setFrequency = tab === "stats" ? setStatsFrequency : setHomeFrequency;
   const [anchor, setAnchor] = useState(new Date());
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [failedTask, setFailedTask] = useState("");
+  const [statsDate, setStatsDate] = useState(new Date());
   const [filter, setFilter] = useState<"all" | "open" | "done">("all");
   const [search, setSearch] = useState("");
   const [editor, setEditorRaw] = useState<Task | "new" | null>(null);
+  const [calendarTaskId, setCalendarTaskId] = useState<string | null>(null);
   const editorRevision = useRef(0);
   const setEditor = (next: Task | "new" | null) => {
     if (next !== null) editorRevision.current = cloud.revision;
@@ -223,40 +255,51 @@ export default function TrackerApp() {
     return () => clearTimeout(timer);
   }, [notice]);
   const tasks = store.tasks;
-  const summary = stats(tasks, anchor, frequency);
+  const calendarTask = tasks.find((task) => task.id === calendarTaskId);
+  const viewDate = frequency === "once" ? today : anchor;
+  const summary = stats(tasks, viewDate, frequency);
   const current =
     periodStart(anchor, frequency).getTime() ===
     periodStart(today, frequency).getTime();
   const list = tasks.filter(
-    (t) => t.frequency === frequency && available(t, anchor),
+    (t) => t.frequency === frequency && available(t, viewDate),
   );
   const shown = list.filter(
     (t) =>
       (filter === "all" || isDone(t, anchor) === (filter === "done")) &&
       `${t.title}${t.note}${t.category}`.includes(search.trim()),
   );
-  const history = Array.from({ length: 7 }, (_, i) => {
-    const date = shiftPeriod(anchor, frequency, i - 6);
-    return { date, ...stats(tasks, date, frequency) };
-  });
+  const history =
+    frequency === "once"
+      ? []
+      : Array.from({ length: 7 }, (_, i) => {
+          const date = shiftPeriod(anchor, frequency, i - 6);
+          return { date, ...stats(tasks, date, frequency) };
+        });
   const nav: {
     key: Tab;
     name: string;
     icon: React.ComponentProps<typeof Feather>["name"];
   }[] = [
-    { key: "dashboard", name: "總覽", icon: "grid" },
-    { key: "tasks", name: "我的任務", icon: "check-square" },
-    { key: "expenses", name: "記帳室", icon: "message-circle" },
+    { key: "dashboard", name: "首頁", icon: "check-square" },
+    { key: "stats", name: "統計", icon: "bar-chart-2" },
+    { key: "expenses", name: "記帳", icon: "message-circle" },
+    { key: "shop", name: "商店", icon: "shopping-bag" },
     { key: "settings", name: "設定", icon: "sliders" },
   ];
   const updateTask = async (task: Task, date = anchor) => {
-    if (loadFailed) return;
-    await cloud.controller.save({
-      ...store,
-      tasks: store.tasks.map((t) =>
-        t.id === task.id ? toggleTask(t, date) : t,
+    if (loadFailed) {
+      setFailedTask(task.id);
+      return;
+    }
+    const saved = await cloud.controller.save(
+      toggleTaskInStore(
+        store,
+        task.id,
+        task.frequency === "once" ? today : date,
       ),
-    });
+    );
+    setFailedTask(saved ? "" : task.id);
   };
   if (!ready)
     return (
@@ -267,7 +310,13 @@ export default function TrackerApp() {
     );
   const openNew = () => setEditor("new");
   return (
-    <SafeAreaView style={s.root} edges={["top", "left", "right"]}>
+    <SafeAreaView
+      style={[
+        s.root,
+        !desktop && keyboardHeight ? { maxHeight: keyboardHeight } : undefined,
+      ]}
+      edges={["top", "left", "right"]}
+    >
       <View style={s.appRow}>
         {desktop && (
           <View style={s.sidebar}>
@@ -276,12 +325,15 @@ export default function TrackerApp() {
                 <Icon name="feather" color={theme.colors.onPrimary} size={24} />
               </View>
               <View>
-                <Text style={s.brand}>HabitTracker</Text>
+                <Text style={s.brand}>{appLabel}</Text>
               </View>
             </View>
             {nav.map((n) => (
               <Pressable
                 key={n.key}
+                accessibilityRole="tab"
+                accessibilityLabel={n.name}
+                aria-selected={tab === n.key}
                 onPress={() => setTab(n.key)}
                 style={[s.navItem, tab === n.key && s.navActive]}
               >
@@ -300,409 +352,146 @@ export default function TrackerApp() {
           </View>
         )}
         <View style={{ flex: 1 }}>
-          <ScrollView
-            contentContainerStyle={[
-              s.content,
-              !desktop && { paddingHorizontal: 20, paddingTop: 20 },
-            ]}
-          >
-            <View style={s.topBar}>
-              <View style={s.row}>
-                <View style={s.smallLeaf}>
-                  <Icon name="feather" size={17} color={C.green} />
-                </View>
-                <Text style={s.eyebrow}>HabitTracker</Text>
-              </View>
-              <View
-                style={[
-                  s.row,
-                  {
-                    gap: 10,
-                    flex: 1,
-                    flexWrap: "wrap",
-                    justifyContent: "flex-end",
-                  },
-                ]}
-              >
-                <ThemeToggle />
-                <View style={s.dateChip}>
-                  <Icon name="calendar" size={14} color={C.muted} />
-                  <Text style={s.caption}>
-                    {today.getFullYear()}.
-                    {String(today.getMonth() + 1).padStart(2, "0")}.
-                    {String(today.getDate()).padStart(2, "0")}
-                  </Text>
-                </View>
-              </View>
-            </View>
-            <View
-              style={[
-                s.pageHeading,
-                !roomy && { alignItems: "flex-start", gap: 18 },
+          <View style={{ flex: 1, flexDirection: "row" }}>
+            <ScrollView
+              key={tab}
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={[
+                s.content,
+                !desktop && { paddingHorizontal: 20, paddingTop: 20 },
               ]}
             >
-              <View>
-                <Text
-                  style={[
-                    s.title,
-                    !roomy && { fontSize: 29 * theme.textScale },
-                  ]}
-                >
-                  {tab === "dashboard"
-                    ? "總覽"
-                    : tab === "tasks"
-                      ? "我的任務"
-                      : tab === "expenses"
-                        ? "記帳室"
-                        : "設定"}
-                </Text>
-              </View>
-              {tab !== "settings" && tab !== "expenses" && (
-                <Button title="新增任務" icon="plus" onPress={openNew} />
-              )}
-            </View>
-            {storageError ? (
-              <View style={s.errorBox}>
-                <Text style={{ color: theme.colors.danger, flex: 1 }}>
-                  {storageError}
-                </Text>
-                {!cloud.busy && (
-                  <Pressable
-                    onPress={() => {
-                      void cloud.controller.refresh();
-                    }}
-                  >
-                    <Text style={s.link}>重試</Text>
-                  </Pressable>
-                )}
-              </View>
-            ) : null}
-            {store.demo && tab !== "expenses" && (
-              <View style={s.demoBanner}>
-                <Icon name="info" size={15} color={C.green} />
-                <Text
-                  style={[
-                    s.caption,
-                    { flex: 1, color: theme.colors.secondary },
-                  ]}
-                >
-                  目前顯示範例資料
-                </Text>
-                <Pressable onPress={() => setConfirm("reset")}>
-                  <Text style={s.link}>
-                    開始使用 <Text>↗</Text>
-                  </Text>
-                </Pressable>
-              </View>
-            )}
-            {tab === "expenses" ? (
-              <ExpenseChat />
-            ) : tab !== "settings" ? (
-              <>
-                <View style={[s.controls, !roomy && { gap: 14 }]}>
-                  <View style={s.segment}>
-                    {frequencies.map((f) => (
-                      <Pressable
-                        key={f.key}
-                        accessibilityRole="button"
-                        aria-selected={frequency === f.key}
-                        onPress={() => {
-                          setFrequency(f.key);
-                          setFilter("all");
-                        }}
-                        style={[
-                          s.segmentItem,
-                          frequency === f.key && s.segmentActive,
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            s.segmentText,
-                            frequency === f.key && {
-                              color: C.green,
-                              fontWeight: "700",
-                            },
-                          ]}
-                        >
-                          {f.label}
-                        </Text>
-                      </Pressable>
-                    ))}
+              <View style={s.topBar}>
+                <View style={s.row}>
+                  <View style={s.smallLeaf}>
+                    <Icon name="feather" size={17} color={C.green} />
                   </View>
-                  <View style={s.periodControls}>
-                    <Pressable
-                      accessibilityLabel="上一個週期"
-                      hitSlop={10}
-                      onPress={() =>
-                        setAnchor(shiftPeriod(anchor, frequency, -1))
-                      }
-                    >
-                      <Icon name="chevron-left" size={18} color={C.muted} />
-                    </Pressable>
-                    <Text
-                      style={[
-                        s.bold,
-                        {
-                          minWidth: 102,
-                          textAlign: "center",
-                          fontSize: 13 * theme.textScale,
-                        },
-                      ]}
-                    >
-                      {periodLabel(anchor, frequency)}
+                  <Text style={s.eyebrow}>{appLabel}</Text>
+                </View>
+                <View
+                  style={[
+                    s.row,
+                    {
+                      gap: 10,
+                      flex: 1,
+                      flexWrap: "wrap",
+                      justifyContent: "flex-end",
+                    },
+                  ]}
+                >
+                  <ThemeToggle />
+                  <View style={s.dateChip}>
+                    <Icon name="calendar" size={14} color={C.muted} />
+                    <Text style={s.caption}>
+                      {today.getFullYear()}.
+                      {String(today.getMonth() + 1).padStart(2, "0")}.
+                      {String(today.getDate()).padStart(2, "0")}
                     </Text>
-                    <Pressable
-                      accessibilityLabel="下一個週期"
-                      disabled={current}
-                      hitSlop={10}
-                      onPress={() =>
-                        setAnchor(shiftPeriod(anchor, frequency, 1))
-                      }
-                    >
-                      <Icon
-                        name="chevron-right"
-                        size={18}
-                        color={current ? theme.colors.disabled : C.ink}
-                      />
-                    </Pressable>
-                    {!current && (
-                      <Pressable onPress={() => setAnchor(today)}>
-                        <Text style={s.link}>回到本期</Text>
-                      </Pressable>
-                    )}
                   </View>
                 </View>
-                {tab === "dashboard" && (
-                  <>
-                    <View style={[s.statsRow, !roomy && { flexWrap: "wrap" }]}>
-                      {[
-                        {
-                          label: "本期任務",
-                          value: summary.total,
-                          icon: "layers" as const,
-                          color: C.green,
-                          bg: C.mint,
-                        },
-                        {
-                          label: "已完成",
-                          value: summary.done,
-                          icon: "check-circle" as const,
-                          color: C.green,
-                          bg: theme.colors.mint,
-                        },
-                        {
-                          label: "待完成",
-                          value: summary.remaining,
-                          icon: "clock" as const,
-                          color: C.orange,
-                          bg: theme.colors.warningBg,
-                        },
-                        {
-                          label: "每日連續達標",
-                          value: streak(tasks, today),
-                          icon: "zap" as const,
-                          color: theme.colors.orange,
-                          bg: theme.colors.warningBg,
-                        },
-                      ].map((metric, i) => (
-                        <View
-                          key={metric.label}
-                          style={[
-                            s.metric,
-                            !roomy && { flexBasis: "46%", padding: 17 },
-                          ]}
-                        >
-                          <View style={s.between}>
-                            <Text style={s.metricLabel}>{metric.label}</Text>
-                            <View
-                              style={[
-                                s.metricIcon,
-                                { backgroundColor: metric.bg },
-                              ]}
-                            >
-                              <Icon
-                                name={metric.icon}
-                                size={16}
-                                color={metric.color}
-                              />
-                            </View>
-                          </View>
-                          <Text style={s.metricNumber}>
-                            {metric.value}
-                            <Text style={s.unit}>
-                              {i === 3 ? " 天" : " 項"}
-                            </Text>
-                          </Text>
-                        </View>
-                      ))}
-                    </View>
+              </View>
+              {tab !== "dashboard" && (
+                <View
+                  style={[
+                    s.pageHeading,
+                    !roomy && { alignItems: "flex-start", gap: 18 },
+                  ]}
+                >
+                  <View>
+                    <Text
+                      style={[
+                        s.title,
+                        !roomy && { fontSize: 29 * theme.textScale },
+                      ]}
+                    >
+                      {nav.find((n) => n.key === tab)?.name}
+                    </Text>
+                  </View>
+                </View>
+              )}
+              {storageError ? (
+                <View style={s.errorBox}>
+                  <Text style={{ color: theme.colors.danger, flex: 1 }}>
+                    {storageError}
+                  </Text>
+                  {!cloud.busy && (
+                    <Pressable
+                      onPress={() => {
+                        void cloud.controller.refresh();
+                      }}
+                    >
+                      <Text style={s.link}>重試</Text>
+                    </Pressable>
+                  )}
+                </View>
+              ) : null}
+              {store.demo && tab !== "expenses" && (
+                <View style={s.demoBanner}>
+                  <Icon name="info" size={15} color={C.green} />
+                  <Text
+                    style={[
+                      s.caption,
+                      { flex: 1, color: theme.colors.secondary },
+                    ]}
+                  >
+                    目前顯示範例資料
+                  </Text>
+                  <Pressable onPress={() => setConfirm("reset")}>
+                    <Text style={s.link}>
+                      開始使用 <Text>↗</Text>
+                    </Text>
+                  </Pressable>
+                </View>
+              )}
+              {tab === "expenses" ? (
+                <ExpenseChat session={expenses} />
+              ) : tab === "shop" ? (
+                <ShopPage
+                  store={store}
+                  revision={cloud.revision}
+                  today={today}
+                  disabled={loadFailed}
+                  onSave={(next, revision) =>
+                    cloud.controller.save(next, revision)
+                  }
+                />
+              ) : tab !== "settings" ? (
+                <>
+                  {tab === "stats" && (
                     <ActivityDashboard
                       tasks={tasks}
                       today={today}
-                      selectedDate={anchor}
+                      selectedDate={statsDate}
                       disabled={loadFailed}
                       onToggleTask={updateTask}
                       onAddDaily={() => {
                         setFrequency("daily");
                         setEditor("new");
                       }}
-                      onSelectDay={(date) => {
-                        setAnchor(date);
-                        setFrequency("daily");
-                        setFilter("all");
-                        setSearch("");
-                      }}
+                      onSelectDay={setStatsDate}
                     />
-                    <View
-                      style={[
-                        s.chartsRow,
-                        !roomy && { flexDirection: "column" },
-                      ]}
-                    >
-                      <View style={[s.card, { flex: 1 }]}>
-                        <View style={s.between}>
-                          <Text style={s.cardTitle}>本期完成進度</Text>
-                        </View>
-                        <View style={s.progressBody}>
-                          <Ring rate={summary.rate} />
-                          <View style={{ gap: 10, flex: 1 }}>
-                            <View style={s.row}>
-                              <View style={s.legendDot} />
-                              <Text style={s.caption}>
-                                已完成 {summary.done}
-                              </Text>
-                              <View
-                                style={[
-                                  s.legendDot,
-                                  {
-                                    backgroundColor: theme.colors.mint,
-                                    marginLeft: 8,
-                                  },
-                                ]}
-                              />
-                              <Text style={s.caption}>
-                                待完成 {summary.remaining}
-                              </Text>
-                            </View>
-                          </View>
-                        </View>
-                      </View>
-                      <View style={[s.card, { flex: 1.15 }]}>
-                        <View style={s.between}>
-                          <Text style={s.cardTitle}>完成率趨勢</Text>
-                          <View style={s.row}>
-                            <View style={s.legendDot} />
-                            <Text style={s.caption}>完成率</Text>
-                          </View>
-                        </View>
-                        <Text style={[s.caption, { marginTop: 8 }]}>
-                          最近 7{" "}
-                          {frequencies.find((f) => f.key === frequency)?.short}{" "}
-                          ·{" "}
-                          {frequencies.find((f) => f.key === frequency)?.label}
-                          任務
-                        </Text>
-                        <View style={s.chart}>
-                          <View style={s.axis}>
-                            <Text style={s.axisText}>100%</Text>
-                            <Text style={s.axisText}>50%</Text>
-                            <Text style={s.axisText}>0%</Text>
-                          </View>
-                          <View style={s.plot}>
-                            <View style={s.gridLines}>
-                              {[0, 1, 2].map((n) => (
-                                <View style={s.gridLine} key={n} />
-                              ))}
-                            </View>
-                            <View style={s.bars}>
-                              {history.map((h, i) => (
-                                <View key={dateKey(h.date)} style={s.barColumn}>
-                                  <Text
-                                    style={[
-                                      s.barValue,
-                                      i === 6 && { color: C.green },
-                                    ]}
-                                  >
-                                    {h.total ? `${h.rate}%` : "—"}
-                                  </Text>
-                                  <View style={s.barTrack}>
-                                    <View
-                                      style={[
-                                        s.bar,
-                                        {
-                                          height: `${h.rate}%`,
-                                          backgroundColor:
-                                            i === 6
-                                              ? C.green
-                                              : theme.colors.disabled,
-                                        },
-                                      ]}
-                                    />
-                                  </View>
-                                  <Text
-                                    style={[
-                                      s.axisText,
-                                      { marginTop: 9 },
-                                      i === 6 && {
-                                        color: C.green,
-                                        fontWeight: "700",
-                                      },
-                                    ]}
-                                  >
-                                    {frequency === "monthly"
-                                      ? `${h.date.getMonth() + 1}月`
-                                      : `${h.date.getMonth() + 1}/${h.date.getDate()}`}
-                                  </Text>
-                                </View>
-                              ))}
-                            </View>
-                          </View>
-                        </View>
-                      </View>
-                    </View>
-                  </>
-                )}
-                <View style={s.taskSection}>
-                  <View style={s.between}>
-                    <View style={s.row}>
-                      <Text style={s.cardTitle}>任務清單</Text>
-                      <View style={s.countPill}>
-                        <Text style={s.countText}>{list.length}</Text>
-                      </View>
-                    </View>
-                    <Text style={s.caption}>
-                      {summary.done} / {summary.total} 已完成
-                    </Text>
-                  </View>
-                  <View
-                    style={[
-                      s.taskToolbar,
-                      !roomy && {
-                        flexDirection: "column",
-                        alignItems: "stretch",
-                      },
-                    ]}
-                  >
-                    <View style={s.row}>
-                      {(
-                        [
-                          { key: "all", label: "全部" },
-                          { key: "open", label: "待完成" },
-                          { key: "done", label: "已完成" },
-                        ] as const
-                      ).map((f) => (
+                  )}
+                  <View style={[s.controls, !roomy && { gap: 14 }]}>
+                    <View style={s.segment}>
+                      {frequencies.map((f) => (
                         <Pressable
                           key={f.key}
-                          onPress={() => setFilter(f.key)}
+                          accessibilityRole="button"
+                          aria-selected={frequency === f.key}
+                          onPress={() => {
+                            setFrequency(f.key);
+                            if (f.key === "once") setAnchor(today);
+                            setFilter("all");
+                          }}
                           style={[
-                            s.filterItem,
-                            filter === f.key && s.filterActive,
+                            s.segmentItem,
+                            frequency === f.key && s.segmentActive,
                           ]}
                         >
                           <Text
                             style={[
-                              s.caption,
-                              filter === f.key && {
+                              s.segmentText,
+                              frequency === f.key && {
                                 color: C.green,
                                 fontWeight: "700",
                               },
@@ -713,202 +502,540 @@ export default function TrackerApp() {
                         </Pressable>
                       ))}
                     </View>
-                    <View style={s.search}>
-                      <Icon name="search" size={15} color={C.muted} />
-                      <TextInput
-                        accessibilityLabel="搜尋任務"
-                        placeholder="搜尋任務"
-                        placeholderTextColor={theme.colors.muted}
-                        value={search}
-                        onChangeText={setSearch}
-                        style={s.searchInput}
-                      />
-                    </View>
-                  </View>
-                  <View style={s.taskList}>
-                    {shown.length === 0 ? (
-                      <View style={s.empty}>
-                        <View style={s.emptyIcon}>
-                          <Icon
-                            name="coffee"
-                            size={29}
-                            color={theme.colors.muted}
-                          />
-                        </View>
-                        <Text style={s.progressHeading}>
-                          {list.length === 0
-                            ? "尚無任務"
-                            : "沒有符合條件的任務"}
+                    {frequency !== "once" && (
+                      <View style={s.periodControls}>
+                        <Pressable
+                          accessibilityLabel="上一個週期"
+                          hitSlop={10}
+                          onPress={() =>
+                            setAnchor(shiftPeriod(anchor, frequency, -1))
+                          }
+                        >
+                          <Icon name="chevron-left" size={18} color={C.muted} />
+                        </Pressable>
+                        <Text
+                          style={[
+                            s.bold,
+                            {
+                              minWidth: 102,
+                              textAlign: "center",
+                              fontSize: 13 * theme.textScale,
+                            },
+                          ]}
+                        >
+                          {periodLabel(anchor, frequency)}
                         </Text>
-                        {list.length > 0 && (
-                          <Text style={s.subtitle}>請調整篩選或搜尋條件。</Text>
-                        )}
-                        {list.length === 0 && (
-                          <Button
-                            title="建立第一個任務"
-                            icon="plus"
-                            onPress={openNew}
+                        <Pressable
+                          accessibilityLabel="下一個週期"
+                          disabled={current}
+                          hitSlop={10}
+                          onPress={() =>
+                            setAnchor(shiftPeriod(anchor, frequency, 1))
+                          }
+                        >
+                          <Icon
+                            name="chevron-right"
+                            size={18}
+                            color={current ? theme.colors.disabled : C.ink}
                           />
+                        </Pressable>
+                        {!current && (
+                          <Pressable onPress={() => setAnchor(today)}>
+                            <Text style={s.link}>回到本期</Text>
+                          </Pressable>
                         )}
                       </View>
-                    ) : (
-                      shown.map((task) => {
-                        const done = isDone(task, anchor);
-                        const cat = categoryStyle[task.category];
-                        return (
-                          <View key={task.id} style={s.taskRow}>
-                            <Pressable
-                              accessibilityRole="checkbox"
-                              aria-checked={done}
-                              aria-disabled={loadFailed}
-                              hitSlop={12}
-                              accessibilityLabel={`完成 ${task.title}`}
-                              onPress={() => updateTask(task)}
-                              style={[s.checkbox, done && s.checkboxDone]}
-                            >
-                              {done && (
-                                <Icon
-                                  name="check"
-                                  size={15}
-                                  color={theme.colors.onPrimary}
-                                />
-                              )}
-                            </Pressable>
-                            <View
-                              style={[s.taskIcon, { backgroundColor: cat.bg }]}
-                            >
-                              <Icon
-                                name={cat.icon}
-                                size={20}
-                                color={cat.color}
-                              />
-                            </View>
-                            <Pressable
-                              onPress={() => setEditor(task)}
-                              style={{ flex: 1, gap: 6 }}
-                            >
-                              <Text
+                    )}
+                  </View>
+                  {tab === "dashboard" && (
+                    <View style={s.taskSection}>
+                      <View style={s.between}>
+                        <View>
+                          <Text style={s.cardTitle}>任務清單</Text>
+                          <Text style={s.caption}>
+                            {summary.done} / {summary.total} 已完成
+                          </Text>
+                        </View>
+                        <Button
+                          title="新增任務"
+                          icon="plus"
+                          onPress={openNew}
+                        />
+                      </View>
+                      <View style={{ alignItems: "flex-end" }}>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityState={{ expanded: toolsOpen }}
+                          onPress={() => setToolsOpen(!toolsOpen)}
+                        >
+                          <Text style={s.link}>搜尋與篩選</Text>
+                        </Pressable>
+                      </View>
+                      {toolsOpen && (
+                        <View
+                          style={[
+                            s.taskToolbar,
+                            !roomy && {
+                              flexDirection: "column",
+                              alignItems: "stretch",
+                            },
+                          ]}
+                        >
+                          <View style={s.row}>
+                            {(
+                              [
+                                { key: "all", label: "全部" },
+                                { key: "open", label: "待完成" },
+                                { key: "done", label: "已完成" },
+                              ] as const
+                            ).map((f) => (
+                              <Pressable
+                                key={f.key}
+                                onPress={() => setFilter(f.key)}
                                 style={[
-                                  s.taskTitle,
-                                  done && {
-                                    color: theme.colors.muted,
-                                    textDecorationLine: "line-through",
-                                  },
+                                  s.filterItem,
+                                  filter === f.key && s.filterActive,
                                 ]}
                               >
-                                {task.title}
-                              </Text>
-                              <View style={s.row}>
                                 <Text
                                   style={[
-                                    s.categoryTag,
-                                    {
-                                      color: cat.color,
-                                      backgroundColor: cat.bg,
+                                    s.caption,
+                                    filter === f.key && {
+                                      color: C.green,
+                                      fontWeight: "700",
                                     },
                                   ]}
                                 >
-                                  {task.category}
+                                  {f.label}
                                 </Text>
-                                <Text style={s.taskNote} numberOfLines={1}>
-                                  {roomy
-                                    ? task.note
-                                    : frequencies.find(
-                                        (f) => f.key === task.frequency,
-                                      )?.label + "重複"}
-                                </Text>
-                              </View>
-                            </Pressable>
-                            {roomy && (
-                              <Text
-                                style={[
-                                  s.statusLabel,
-                                  done && { color: theme.colors.muted },
-                                ]}
-                              >
-                                {done ? "已完成" : "待完成"}
+                              </Pressable>
+                            ))}
+                          </View>
+                          <View style={s.search}>
+                            <Icon name="search" size={15} color={C.muted} />
+                            <TextInput
+                              accessibilityLabel="搜尋任務"
+                              placeholder="搜尋任務"
+                              placeholderTextColor={theme.colors.muted}
+                              value={search}
+                              onChangeText={setSearch}
+                              style={s.searchInput}
+                            />
+                          </View>
+                        </View>
+                      )}
+                      <View style={s.taskList}>
+                        {shown.length === 0 ? (
+                          <View style={s.empty}>
+                            <View style={s.emptyIcon}>
+                              <Icon
+                                name="coffee"
+                                size={29}
+                                color={theme.colors.muted}
+                              />
+                            </View>
+                            <Text style={s.progressHeading}>
+                              {list.length === 0
+                                ? "尚無任務"
+                                : "沒有符合條件的任務"}
+                            </Text>
+                            {list.length > 0 && (
+                              <Text style={s.subtitle}>
+                                請調整篩選或搜尋條件。
                               </Text>
                             )}
-                            <Pressable
-                              accessibilityLabel={`編輯 ${task.title}`}
-                              hitSlop={12}
-                              onPress={() => setEditor(task)}
-                            >
-                              <Icon
-                                name="more-horizontal"
-                                color={theme.colors.muted}
-                                size={20}
+                            {list.length === 0 && (
+                              <Button
+                                title="建立第一個任務"
+                                icon="plus"
+                                onPress={openNew}
                               />
-                            </Pressable>
+                            )}
                           </View>
-                        );
-                      })
-                    )}
-                  </View>
-                </View>
-              </>
-            ) : (
-              <View style={{ gap: 20 }}>
-                <AppearanceSettings />
-                <WebAppPanel />
-                <View style={s.card}>
-                  <Text style={s.cardTitle}>雲端同步與任務設定</Text>
-                  <Text style={[s.subtitle, { marginVertical: 16 }]}>
-                    任務、完成紀錄與記帳資料保存在遠端資料庫。同一個 ChatGPT
-                    帳號可在手機與電腦同步；連線時每 10 秒及回到 App
-                    時重新同步。
-                  </Text>
-                  <View style={s.settingLine}>
-                    <Text style={s.bold}>目前任務</Text>
-                    <Text style={s.caption}>
-                      {tasks.length} 項{store.demo ? " · 範例資料" : ""}
+                        ) : (
+                          shown.map((task) => {
+                            const done = isDone(task, anchor);
+                            const cat = categoryStyle[task.category];
+                            return (
+                              <View key={task.id} style={s.taskRow}>
+                                <Pressable
+                                  accessibilityRole="checkbox"
+                                  aria-checked={done}
+                                  aria-disabled={loadFailed}
+                                  hitSlop={12}
+                                  accessibilityLabel={`完成 ${task.title}`}
+                                  onPress={() => updateTask(task)}
+                                  style={[s.checkbox, done && s.checkboxDone]}
+                                >
+                                  {done && (
+                                    <Icon
+                                      name="check"
+                                      size={15}
+                                      color={theme.colors.onPrimary}
+                                    />
+                                  )}
+                                </Pressable>
+                                <View
+                                  style={[
+                                    s.taskIcon,
+                                    { backgroundColor: cat.bg },
+                                  ]}
+                                >
+                                  <Icon
+                                    name={cat.icon}
+                                    size={20}
+                                    color={cat.color}
+                                  />
+                                </View>
+                                <Pressable
+                                  accessibilityRole="button"
+                                  accessibilityLabel={`任務日曆 ${task.title}`}
+                                  onPress={() => setCalendarTaskId(task.id)}
+                                  style={{ flex: 1, gap: 6 }}
+                                >
+                                  <Text
+                                    style={[
+                                      s.taskTitle,
+                                      done && {
+                                        color: theme.colors.muted,
+                                        textDecorationLine: "line-through",
+                                      },
+                                    ]}
+                                  >
+                                    {task.title}
+                                  </Text>
+                                  {failedTask === task.id && storageError && (
+                                    <Text
+                                      accessibilityLiveRegion="polite"
+                                      style={{ color: C.danger }}
+                                    >
+                                      {storageError}
+                                    </Text>
+                                  )}
+                                  <Text style={[s.caption, { color: C.green }]}>
+                                    完成可得 {task.coins ?? 0} coins
+                                  </Text>
+                                  <View style={s.row}>
+                                    <Text
+                                      style={[
+                                        s.categoryTag,
+                                        {
+                                          color: cat.color,
+                                          backgroundColor: cat.bg,
+                                        },
+                                      ]}
+                                    >
+                                      {task.category}
+                                    </Text>
+                                    <Text style={s.taskNote} numberOfLines={1}>
+                                      {task.frequency === "once"
+                                        ? "單次任務"
+                                        : roomy
+                                          ? task.note
+                                          : frequencies.find(
+                                              (f) => f.key === task.frequency,
+                                            )?.label + "重複"}
+                                    </Text>
+                                  </View>
+                                </Pressable>
+                                {roomy && (
+                                  <Text
+                                    style={[
+                                      s.statusLabel,
+                                      done && { color: theme.colors.muted },
+                                    ]}
+                                  >
+                                    {done ? "已完成" : "待完成"}
+                                  </Text>
+                                )}
+                                <Pressable
+                                  accessibilityRole="button"
+                                  accessibilityLabel={`編輯 ${task.title}`}
+                                  hitSlop={12}
+                                  onPress={() => setEditor(task)}
+                                >
+                                  <Icon
+                                    name="more-horizontal"
+                                    color={theme.colors.muted}
+                                    size={20}
+                                  />
+                                </Pressable>
+                              </View>
+                            );
+                          })
+                        )}
+                      </View>
+                    </View>
+                  )}
+                  {tab === "stats" && (
+                    <>
+                      <CoinsPanel
+                        store={store}
+                        today={today}
+                        anchor={anchor}
+                        frequency={frequency}
+                      />
+
+                      <View
+                        style={[s.statsRow, !roomy && { flexWrap: "wrap" }]}
+                      >
+                        {[
+                          {
+                            label:
+                              frequency === "once" ? "單次任務" : "本期任務",
+                            value: summary.total,
+                            icon: "layers" as const,
+                            color: C.green,
+                            bg: C.mint,
+                          },
+                          {
+                            label: "已完成",
+                            value: summary.done,
+                            icon: "check-circle" as const,
+                            color: C.green,
+                            bg: theme.colors.mint,
+                          },
+                          {
+                            label: "待完成",
+                            value: summary.remaining,
+                            icon: "clock" as const,
+                            color: C.orange,
+                            bg: theme.colors.warningBg,
+                          },
+                          {
+                            label: "每日連續達標",
+                            value: streak(tasks, today),
+                            icon: "zap" as const,
+                            color: theme.colors.orange,
+                            bg: theme.colors.warningBg,
+                          },
+                        ].map((metric, i) => (
+                          <View
+                            key={metric.label}
+                            style={[
+                              s.metric,
+                              !roomy && { flexBasis: "46%", padding: 17 },
+                            ]}
+                          >
+                            <View style={s.between}>
+                              <Text style={s.metricLabel}>{metric.label}</Text>
+                              <View
+                                style={[
+                                  s.metricIcon,
+                                  { backgroundColor: metric.bg },
+                                ]}
+                              >
+                                <Icon
+                                  name={metric.icon}
+                                  size={16}
+                                  color={metric.color}
+                                />
+                              </View>
+                            </View>
+                            <Text style={s.metricNumber}>
+                              {metric.value}
+                              <Text style={s.unit}>
+                                {i === 3 ? " 天" : " 項"}
+                              </Text>
+                            </Text>
+                          </View>
+                        ))}
+                      </View>
+
+                      {frequency !== "once" && (
+                        <View
+                          style={[
+                            s.chartsRow,
+                            !roomy && { flexDirection: "column" },
+                          ]}
+                        >
+                          <View style={[s.card, { flex: 1 }]}>
+                            <View style={s.between}>
+                              <Text style={s.cardTitle}>本期完成進度</Text>
+                            </View>
+                            <View style={s.progressBody}>
+                              <Ring rate={summary.rate} />
+                              <View style={{ gap: 10, flex: 1 }}>
+                                <View style={s.row}>
+                                  <View style={s.legendDot} />
+                                  <Text style={s.caption}>
+                                    已完成 {summary.done}
+                                  </Text>
+                                  <View
+                                    style={[
+                                      s.legendDot,
+                                      {
+                                        backgroundColor: theme.colors.mint,
+                                        marginLeft: 8,
+                                      },
+                                    ]}
+                                  />
+                                  <Text style={s.caption}>
+                                    待完成 {summary.remaining}
+                                  </Text>
+                                </View>
+                              </View>
+                            </View>
+                          </View>
+                          <View style={[s.card, { flex: 1.15 }]}>
+                            <View style={s.between}>
+                              <Text style={s.cardTitle}>完成率趨勢</Text>
+                              <View style={s.row}>
+                                <View style={s.legendDot} />
+                                <Text style={s.caption}>完成率</Text>
+                              </View>
+                            </View>
+                            <Text style={[s.caption, { marginTop: 8 }]}>
+                              最近 7{" "}
+                              {
+                                frequencies.find((f) => f.key === frequency)
+                                  ?.short
+                              }{" "}
+                              ·{" "}
+                              {
+                                frequencies.find((f) => f.key === frequency)
+                                  ?.label
+                              }
+                              任務
+                            </Text>
+                            <View style={s.chart}>
+                              <View style={s.axis}>
+                                <Text style={s.axisText}>100%</Text>
+                                <Text style={s.axisText}>50%</Text>
+                                <Text style={s.axisText}>0%</Text>
+                              </View>
+                              <View style={s.plot}>
+                                <View style={s.gridLines}>
+                                  {[0, 1, 2].map((n) => (
+                                    <View style={s.gridLine} key={n} />
+                                  ))}
+                                </View>
+                                <View style={s.bars}>
+                                  {history.map((h, i) => (
+                                    <View
+                                      key={dateKey(h.date)}
+                                      style={s.barColumn}
+                                    >
+                                      <Text
+                                        style={[
+                                          s.barValue,
+                                          i === 6 && { color: C.green },
+                                        ]}
+                                      >
+                                        {h.total ? `${h.rate}%` : "—"}
+                                      </Text>
+                                      <View style={s.barTrack}>
+                                        <View
+                                          style={[
+                                            s.bar,
+                                            {
+                                              height: `${h.rate}%`,
+                                              backgroundColor:
+                                                i === 6
+                                                  ? C.green
+                                                  : theme.colors.disabled,
+                                            },
+                                          ]}
+                                        />
+                                      </View>
+                                      <Text
+                                        style={[
+                                          s.axisText,
+                                          { marginTop: 9 },
+                                          i === 6 && {
+                                            color: C.green,
+                                            fontWeight: "700",
+                                          },
+                                        ]}
+                                      >
+                                        {frequency === "monthly"
+                                          ? `${h.date.getMonth() + 1}月`
+                                          : `${h.date.getMonth() + 1}/${h.date.getDate()}`}
+                                      </Text>
+                                    </View>
+                                  ))}
+                                </View>
+                              </View>
+                            </View>
+                          </View>
+                        </View>
+                      )}
+                    </>
+                  )}
+                </>
+              ) : (
+                <View style={{ gap: 20 }}>
+                  <AppearanceSettings />
+                  <WebAppPanel />
+                  <View style={s.card}>
+                    <Text style={s.cardTitle}>雲端同步與任務設定</Text>
+                    <Text style={[s.subtitle, { marginVertical: 16 }]}>
+                      任務、完成紀錄與記帳資料保存在遠端資料庫。同一個登入
+                      帳號可在手機與電腦同步；連線時每 10 秒及回到 App
+                      時重新同步。
+                    </Text>
+                    <View style={s.settingLine}>
+                      <Text style={s.bold}>目前任務</Text>
+                      <Text style={s.caption}>
+                        {tasks.length} 項{store.demo ? " · 範例資料" : ""}
+                      </Text>
+                    </View>
+                    <View style={s.settingLine}>
+                      <Text style={s.bold}>每週起始日</Text>
+                      <Text style={s.caption}>星期一</Text>
+                    </View>
+                    <View style={s.settingLine}>
+                      <Text style={s.bold}>完成紀錄</Text>
+                      <Text style={s.caption}>每個任務每個週期一次</Text>
+                    </View>
+                    <Text style={[s.subtitle, { marginVertical: 16 }]}>
+                      統計的每日／每週／每月會統計對應頻率的任務。歷史週期可補登完成紀錄；連續達標僅計算所有每日任務皆完成的天數。
                     </Text>
                   </View>
-                  <View style={s.settingLine}>
-                    <Text style={s.bold}>每週起始日</Text>
-                    <Text style={s.caption}>星期一</Text>
+                  <View style={s.card}>
+                    <Text style={s.cardTitle}>關於 HabitTracker</Text>
+                    <Text style={[s.subtitle, { marginVertical: 16 }]}>
+                      版本 1.0.0
+                    </Text>
+                    <Button
+                      title="隱私權政策"
+                      secondary
+                      onPress={() => router.push("/privacy")}
+                    />
                   </View>
-                  <View style={s.settingLine}>
-                    <Text style={s.bold}>完成紀錄</Text>
-                    <Text style={s.caption}>每個任務每個週期一次</Text>
+                  <View style={s.card}>
+                    <Text style={s.cardTitle}>重新開始</Text>
+                    <Text style={[s.subtitle, { marginVertical: 16 }]}>
+                      清除任務、完成紀錄、Coins
+                      及兌換紀錄。商品清單會保留；此操作會同步到其他裝置，無法復原。
+                    </Text>
+                    <Button
+                      title={
+                        store.demo ? "清除範例，開始使用" : "清除所有任務資料"
+                      }
+                      secondary
+                      onPress={() => setConfirm("reset")}
+                    />
                   </View>
-                  <Text style={[s.subtitle, { marginVertical: 16 }]}>
-                    總覽的每日／每週／每月會統計對應頻率的任務。歷史週期可補登完成紀錄；連續達標僅計算所有每日任務皆完成的天數。
-                  </Text>
                 </View>
-                <View style={s.card}>
-                  <Text style={s.cardTitle}>重新開始</Text>
-                  <Text style={[s.subtitle, { marginVertical: 16 }]}>
-                    從雲端清除所有任務及完成紀錄，會同步到其他裝置，無法復原。
-                  </Text>
-                  <Button
-                    title={
-                      store.demo ? "清除範例，開始使用" : "清除所有任務資料"
-                    }
-                    secondary
-                    onPress={() => setConfirm("reset")}
-                  />
-                </View>
-                <View style={s.card}>
-                  <Text style={s.cardTitle}>關於 HabitTracker</Text>
-                  <Text style={[s.subtitle, { marginVertical: 16 }]}>
-                    版本 1.0.0
-                  </Text>
-                  <Button
-                    title="隱私權政策"
-                    secondary
-                    onPress={() => router.push("/privacy")}
-                  />
-                </View>
+              )}
+            </ScrollView>
+            {desktop && tab === "dashboard" && (
+              <View style={{ width: 310, padding: 16 }}>
+                <ExpenseChat session={expenses} compact />
               </View>
             )}
-          </ScrollView>
+          </View>
+          {!desktop && tab === "dashboard" && (
+            <ExpenseChat session={expenses} compact />
+          )}
           {!desktop && (
             <SafeAreaView edges={["bottom"]} style={s.bottomNav}>
               <View style={s.bottomNavRow}>
                 {nav.map((n) => (
                   <Pressable
                     accessibilityRole="tab"
+                    accessibilityLabel={n.name}
                     aria-selected={tab === n.key}
                     key={n.key}
                     onPress={() => setTab(n.key)}
@@ -942,6 +1069,21 @@ export default function TrackerApp() {
           <Text style={{ color: theme.colors.onPrimary }}>{notice}</Text>
         </View>
       ) : null}
+      {calendarTask && (
+        <TaskCalendar
+          key={calendarTask.id}
+          task={calendarTask}
+          initialDate={
+            calendarTask.frequency === "once"
+              ? calendarTask.completionDates?.once
+                ? localDate(calendarTask.completionDates.once)
+                : today
+              : anchor
+          }
+          today={today}
+          onClose={() => setCalendarTaskId(null)}
+        />
+      )}
       {editor && (
         <TaskEditor
           task={editor}
@@ -996,8 +1138,8 @@ export default function TrackerApp() {
             </Text>
             <Text style={[s.subtitle, { marginVertical: 16 }]}>
               {confirm === "reset"
-                ? "所有裝置的任務與完成紀錄將從雲端清除，無法復原。"
-                : "這個任務與它的完成紀錄會一併刪除，無法復原。"}
+                ? "所有裝置的任務、完成紀錄、Coins 及兌換紀錄將從雲端清除，無法復原。商品清單會保留。"
+                : "這個任務與完成紀錄會刪除，已獲得的 Coins 會保留。"}
             </Text>
             <View style={s.row}>
               <Button
@@ -1011,7 +1153,7 @@ export default function TrackerApp() {
                   if (loadFailed) return;
                   const saved = await cloud.controller.save(
                     confirm === "reset"
-                      ? emptyTasks
+                      ? resetTasksAndCoins(store)
                       : {
                           ...store,
                           tasks: store.tasks.filter(
@@ -1059,6 +1201,9 @@ function TaskEditor({
   const categoryStyle = getCategoryStyles(theme);
   const [title, setTitle] = useState(task && task !== "new" ? task.title : "");
   const [note, setNote] = useState(task && task !== "new" ? task.note : "");
+  const [coins, setCoins] = useState(
+    String(task && task !== "new" ? (task.coins ?? 0) : 0),
+  );
   const [freq, setFreq] = useState(
     task && task !== "new" ? task.frequency : frequency,
   );
@@ -1071,6 +1216,33 @@ function TaskEditor({
     () => `task-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
   );
 
+  function submit() {
+    if (disabled) {
+      setError("資料尚未成功讀取，請重新開啟 App 後再試。");
+      return;
+    }
+    if (!title.trim()) {
+      setError("請輸入任務名稱。");
+      return;
+    }
+    if (!/^\d+$/.test(coins.trim()) || !validTaskCoins(Number(coins))) {
+      setError("Coins 請輸入 0–1,000,000 的整數。");
+      return;
+    }
+    onSave({
+      id: existing?.id || newId,
+      title: title.trim(),
+      note: note.trim(),
+      frequency: freq,
+      category,
+      createdAt: existing?.createdAt || dateKey(new Date()),
+      completed: existing?.completed || [],
+      ...(existing?.completionDates
+        ? { completionDates: existing.completionDates }
+        : {}),
+      coins: Number(coins),
+    });
+  }
   return (
     <Modal
       transparent
@@ -1103,6 +1275,9 @@ function TaskEditor({
               任務名稱 <Text style={{ color: C.orange }}>*</Text>
             </Text>
             <TextInput
+              autoFocus={!existing}
+              returnKeyType="done"
+              onSubmitEditing={submit}
               accessibilityLabel="任務名稱"
               placeholder="例如：每天閱讀 20 分鐘"
               maxLength={60}
@@ -1111,7 +1286,21 @@ function TaskEditor({
               style={s.input}
               placeholderTextColor={theme.colors.muted}
             />
-            <Text style={s.fieldLabel}>重複頻率</Text>
+            <Text style={s.fieldLabel}>完成獎勵（Coins）</Text>
+            <TextInput
+              accessibilityLabel="完成獎勵 Coins"
+              value={coins}
+              onChangeText={setCoins}
+              keyboardType="number-pad"
+              maxLength={7}
+              style={s.input}
+            />
+            <Text style={s.caption}>
+              {freq === "once"
+                ? "0–1,000,000，完成時領取一次，不參與週期加成。"
+                : "0–1,000,000，每個週期領取一次；修改只影響之後的完成紀錄。"}
+            </Text>
+            <Text style={s.fieldLabel}>任務類型</Text>
             <View style={s.segment}>
               {frequencies.map((f) => (
                 <Pressable
@@ -1137,7 +1326,7 @@ function TaskEditor({
             </View>
             {existing && (
               <Text style={[s.caption, { marginTop: 8 }]}>
-                為保留紀錄，頻率無法變更。可另建不同頻率的任務。
+                為保留紀錄，任務類型無法變更。可另建不同類型的任務。
               </Text>
             )}
             <Text style={s.fieldLabel}>生活分類</Text>
@@ -1184,25 +1373,7 @@ function TaskEditor({
             <Button
               title={existing ? "儲存變更" : "新增任務"}
               icon="plus"
-              onPress={() => {
-                if (disabled) {
-                  setError("資料尚未成功讀取，請重新開啟 App 後再試。");
-                  return;
-                }
-                if (!title.trim()) {
-                  setError("請輸入任務名稱。");
-                  return;
-                }
-                onSave({
-                  id: existing?.id || newId,
-                  title: title.trim(),
-                  note: note.trim(),
-                  frequency: freq,
-                  category,
-                  createdAt: existing?.createdAt || dateKey(new Date()),
-                  completed: existing?.completed || [],
-                });
-              }}
+              onPress={submit}
             />
             {existing && (
               <Pressable
@@ -1446,7 +1617,7 @@ function createStyles(theme: AppTheme, ui: UiStyles) {
       justifyContent: "flex-end",
     },
     bar: { width: "100%", borderTopLeftRadius: 5, borderTopRightRadius: 5 },
-    taskSection: { gap: 17 },
+    taskSection: { gap: 17, marginBottom: theme.spacing.xl },
     countPill: {
       paddingHorizontal: 8,
       paddingVertical: 2,

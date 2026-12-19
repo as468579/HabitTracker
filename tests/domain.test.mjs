@@ -13,11 +13,101 @@ import {
   stats,
   streak,
   toggleTask,
+  toggleTaskInStore,
+  totalCoins,
   dailyActivity,
   yearActivity,
   monthCells,
 } from "../src/domain.ts";
 const date = (y, m, d) => new Date(y, m - 1, d, 12);
+
+test("coins award once per recurrence, reverse exactly, and snapshot edited rewards", () => {
+  for (const frequency of ["daily", "weekly", "monthly"]) {
+    const original = {
+      version: 1,
+      demo: false,
+      tasks: [{ ...task(frequency), coins: 25 }],
+    };
+    const day = date(2026, 11, 8);
+    const awarded = toggleTaskInStore(original, "1", day);
+    assert.equal(totalCoins(awarded), 25);
+    assert.equal(isDone(awarded.tasks[0], day), true);
+    assert.equal(totalCoins(original), 0);
+    const edited = { ...awarded, tasks: [{ ...awarded.tasks[0], coins: 80 }] };
+    assert.equal(totalCoins(edited), 25);
+    const next = toggleTaskInStore(edited, "1", shiftPeriod(day, frequency, 1));
+    assert.equal(totalCoins(next), 105);
+    const undone = toggleTaskInStore(next, "1", day);
+    assert.equal(totalCoins(undone), 80);
+    assert.equal(isDone(undone.tasks[0], day), false);
+    assert.equal(totalCoins({ ...next, tasks: [] }), 105);
+    assert.deepEqual(readStore(JSON.stringify(next)), next);
+    assert.equal(totalCoins(toggleTaskInStore(next, "missing", day)), 105);
+  }
+});
+
+test("one-off tasks keep a single completion and reward across days, months and years", () => {
+  const original = {
+    version: 1,
+    demo: false,
+    tasks: [{ ...task("once"), coins: 20 }],
+  };
+  const done = toggleTaskInStore(original, "1", date(2026, 11, 18));
+  assert.equal(isDone(done.tasks[0], date(2027, 12, 31)), true);
+  assert.deepEqual(done.tasks[0].completed, ["once"]);
+  assert.deepEqual(done.tasks[0].completionDates, { once: "2026-11-18" });
+  assert.equal(totalCoins(done, date(2027, 12, 31)), 20);
+  assert.deepEqual(done.coinBonusBases, {});
+  assert.deepEqual(stats(done.tasks, date(2026, 11, 19), "once"), {
+    total: 1,
+    done: 1,
+    remaining: 0,
+    rate: 100,
+  });
+  assert.equal(stats(done.tasks, date(2026, 11, 19), "daily").total, 0);
+  const undone = toggleTaskInStore(done, "1", date(2027, 1, 1));
+  assert.equal(totalCoins(undone, date(2027, 1, 1)), 0);
+  assert.deepEqual(undone.tasks[0].completionDates, {});
+  const redone = toggleTaskInStore(undone, "1", date(2027, 1, 2));
+  assert.equal(totalCoins(redone, date(2027, 1, 2)), 20);
+  assert.deepEqual(readStore(JSON.stringify(redone)), redone);
+  for (const completed of [["once", "once"], ["daily:2026-11-18"]]) {
+    assert.throws(() =>
+      readStore(
+        JSON.stringify({
+          ...original,
+          tasks: [{ ...original.tasks[0], completed }],
+        }),
+      ),
+    );
+  }
+});
+
+test("legacy completions do not gain coins retroactively and zero rewards are valid", () => {
+  const day = date(2026, 11, 8);
+  const legacy = { version: 1, demo: false, tasks: [toggleTask(task(), day)] };
+  assert.deepEqual(readStore(JSON.stringify(legacy)), legacy);
+  assert.equal(totalCoins(legacy), 0);
+  const undone = toggleTaskInStore(legacy, "1", day);
+  const redone = toggleTaskInStore(undone, "1", day);
+  assert.equal(totalCoins(redone), 0);
+  assert.equal(isDone(redone.tasks[0], day), true);
+});
+
+test("invalid task rewards and reward ledgers are rejected", () => {
+  const base = { version: 1, demo: false, tasks: [task()] };
+  for (const coins of [-1, 0.5, 1_000_001, "10", null]) {
+    assert.throws(() =>
+      readStore(JSON.stringify({ ...base, tasks: [{ ...task(), coins }] })),
+    );
+    assert.throws(() =>
+      readStore(JSON.stringify({ ...base, coinRewards: { key: coins } })),
+    );
+  }
+  for (const coinRewards of [null, [], "bad"]) {
+    assert.throws(() => readStore(JSON.stringify({ ...base, coinRewards })));
+  }
+});
 test("calendar distinguishes full, partial, missed, pending, future and unscheduled days", () => {
   const today = date(2026, 11, 8);
   const base = task("daily", "2026-11-02");

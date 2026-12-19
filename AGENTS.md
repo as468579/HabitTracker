@@ -1,9 +1,41 @@
-This is an Expo/React Native mobile application. Prioritize mobile-first patterns, performance, and cross-platform compatibility.
+# HabitTracker development guide
+
+HabitTracker is an Expo/React Native application with an installable web app. Prioritize mobile-first patterns, performance, and cross-platform compatibility.
+
+## Start here
+
+Codex and Antigravity share this guide. Open the repository root. Use the [same-checkout workflow](.agents/workflow.md) and inspect `.agents/handoff.local.md` if present, including when Git ignores it. Check the working branch, staged and unstaged changes and untracked files before editing. Only one tool writes at a time.
+
+For each change, explicitly delegate **design review before implementation** and **implementation review before delivery** to a different model in the same tool. Follow the [read-only review instructions](.agents/review.md). Wait for APPROVE at both gates. Record blockers and next actions in the local note. Never approve your own work.
+
+| Work | Read first |
+| --- | --- |
+| Setup, testing, runtime boundaries | [Development](docs/DEVELOPMENT.md) and [system decisions](docs/SYSTEM-DESIGN.md) |
+| Tasks, history, rewards, redemptions | [Tasks](docs/specs/tasks.md), [Coins](docs/specs/coins.md), [shop](docs/specs/shop.md) |
+| Chat, Hermes, account data, PWA | [Expenses](docs/specs/expenses.md) and [synchronization](docs/specs/synchronization.md) |
+| Screens and interactions | [UI style](docs/UI-STYLE.md) and the relevant feature spec |
+| Environment operations and releases | [Environment runbook](docs/ENVIRONMENTS.md) |
+
+Use English for technical documents. Keep the [user guide](README.md) and user-facing copy in Traditional Chinese. When changing a behavior, update its spec and check the referenced tests.
+
+## Design documentation
+
+- Follow [the approved design doc template](docs/templates/DESIGN-DOC.md) for every new or revised design document. Keep the 11 sections in order and repeat the seven-part decision block for each major choice. Replace the writing prompts with project-specific content.
+- Focus on decisions, alternatives, rationale, trade-offs, consequences, and revisit criteria. Keep implementation snapshots, code listings, and deployment instructions in separate documents.
+- Write all design documents in English, including headings, diagrams, tables, captions, and future revisions. Preserve verbatim source material such as runtime prompts, UI strings, and test inputs in its original language, with English context.
+
+## Environment and release policy
+
+- Continue the current development branch during handoff. For new work prefer `feature/<topic>`, `fix/<topic>` or `docs/<topic>`, subject to host branch requirements.
+- Fixes, features, refactors and testing target Dev only. Deploy application changes with `npm run deploy:dev`. Never test against production records or invoke live Hermes from automation.
+- Commit, push, merge and Dev acceptance do not authorize production changes. Only an explicit request to deploy to Prod or go live authorizes promotion of the specific accepted Dev SHA-256. Require passing tests, lint, typecheck, Web build, verified SQLite backup and rollback readiness. Use the documented release commands, never copy Dev data, credentials or environment files into Prod.
+- Never restart Prod, Hermes or the shared tunnel during Dev work.
 
 ## UI consistency
 
 - All pages share the Bright/Night neutral/green themes in `src/theme.ts`, accessed through `src/Appearance.tsx`. Reuse their colors, spacing, typography, radii, and `ui` styles for cards, controls, inputs, and dialogs.
 - Keep the dashboard, tasks, expense chat, settings, and privacy page visually consistent in both modes. Use semantic status/category colors where meaningful; switch the full interface together.
+- Keep the task list prominent on the home screen and quick expense entry accessible above the mobile navigation or in the desktop right column.
 - Keep interface copy concise and functional. Do not add decorative slogans, motivational subtitles, or filler paragraphs.
 
 ## Expo has changed — do not trust your training data

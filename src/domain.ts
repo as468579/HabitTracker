@@ -1,4 +1,8 @@
-export type Frequency = "daily" | "weekly" | "monthly";
+import { bonusCycleKey, coinSummary } from "./bonuses.ts";
+import { readShop, type ShopStore } from "./shop.ts";
+
+export type Frequency = "daily" | "weekly" | "monthly" | "once";
+export type RecurringFrequency = Exclude<Frequency, "once">;
 export type Category = "生活" | "健康" | "學習" | "工作";
 export type Task = {
   id: string;
@@ -8,12 +12,67 @@ export type Task = {
   category: Category;
   createdAt: string;
   completed: string[];
+  coins?: number;
+  completionDates?: Record<string, string>;
 };
-export type Store = { version: 1; tasks: Task[]; demo: boolean };
+export type Store = {
+  version: 1;
+  tasks: Task[];
+  demo: boolean;
+  coinRewards?: Record<string, number>;
+  coinBonusBases?: Record<string, number>;
+  shop?: ShopStore;
+};
+export const MAX_TASK_COINS = 1_000_000;
+export function validTaskCoins(value: unknown): value is number {
+  return (
+    Number.isSafeInteger(value) &&
+    Number(value) >= 0 &&
+    Number(value) <= MAX_TASK_COINS
+  );
+}
+export function totalCoins(store: Store, today = new Date()): number {
+  return coinSummary(store, today).total;
+}
+// Persist rewards alongside completions in one cloud revision. Keep past awards
+// when a task is edited or deleted; never award legacy completions retroactively.
+export function toggleTaskInStore(
+  store: Store,
+  taskId: string,
+  date: Date,
+): Store {
+  const task = store.tasks.find((t) => t.id === taskId);
+  if (!task || !available(task, date)) return store;
+  const key = JSON.stringify([task.id, periodKey(date, task.frequency)]);
+  const coinRewards = { ...store.coinRewards };
+  const coinBonusBases = { ...store.coinBonusBases };
+  if (task.frequency !== "once") {
+    const bonusKey = bonusCycleKey(
+      task.id,
+      task.frequency,
+      periodStart(date, task.frequency),
+    );
+    if (coinBonusBases[bonusKey] === undefined) {
+      const previous = coinSummary(store, date).cycles.find(
+        (cycle) => cycle.key === bonusKey,
+      );
+      coinBonusBases[bonusKey] = previous?.baseCoins ?? task.coins ?? 0;
+    }
+  }
+  if (isDone(task, date)) delete coinRewards[key];
+  else coinRewards[key] = task.coins ?? 0;
+  return {
+    ...store,
+    coinRewards,
+    coinBonusBases,
+    tasks: store.tasks.map((t) => (t.id === taskId ? toggleTask(t, date) : t)),
+  };
+}
 export const frequencies: { key: Frequency; label: string; short: string }[] = [
   { key: "daily", label: "每日", short: "日" },
   { key: "weekly", label: "每週", short: "週" },
   { key: "monthly", label: "每月", short: "月" },
+  { key: "once", label: "單次", short: "次" },
 ];
 export const categories: Category[] = ["生活", "健康", "學習", "工作"];
 export function dateKey(d: Date): string {
@@ -36,6 +95,7 @@ export function shiftPeriod(date: Date, f: Frequency, count: number) {
   return d;
 }
 export function periodKey(date: Date, f: Frequency) {
+  if (f === "once") return "once";
   return `${f}:${dateKey(periodStart(date, f))}`;
 }
 export function available(task: Task, date: Date) {
@@ -49,12 +109,52 @@ export function isDone(task: Task, date: Date) {
 }
 export function toggleTask(task: Task, date: Date): Task {
   const key = periodKey(date, task.frequency);
+  const done = isDone(task, date);
+  const completionDates = { ...task.completionDates };
+  if (done) delete completionDates[key];
+  else completionDates[key] = dateKey(date);
   return {
     ...task,
-    completed: isDone(task, date)
+    completed: done
       ? task.completed.filter((k) => k !== key)
       : [...task.completed, key],
+    completionDates,
   };
+}
+function validCalendarDate(value: string) {
+  return (
+    /^\d{4}-\d{2}-\d{2}$/.test(value) && dateKey(localDate(value)) === value
+  );
+}
+// Legacy daily periods identify an exact day. Weekly/monthly periods do not;
+// keep those dates unknown rather than inventing a Monday or month-start date.
+export function taskHistory(
+  task: Task,
+): { period: string; date: string | null }[] {
+  if (task.frequency === "once") {
+    return task.completed.includes("once")
+      ? [{ period: "once", date: task.completionDates?.once ?? null }]
+      : [];
+  }
+  return Array.from(new Set(task.completed))
+    .flatMap((period) => {
+      const value = period.slice(task.frequency.length + 1);
+      if (
+        !period.startsWith(`${task.frequency}:`) ||
+        !validCalendarDate(value) ||
+        periodKey(localDate(value), task.frequency) !== period
+      )
+        return [];
+      return [
+        {
+          period,
+          date:
+            task.completionDates?.[period] ??
+            (task.frequency === "daily" ? value : null),
+        },
+      ];
+    })
+    .sort((a, b) => b.period.localeCompare(a.period));
 }
 // Dashboard compares tasks with the same recurrence; one completion per task per period.
 export function stats(tasks: Task[], date: Date, f: Frequency) {
@@ -185,12 +285,26 @@ export function readStore(raw: string): Store {
     typeof s.demo !== "boolean"
   )
     throw new Error("無法讀取資料格式");
+  for (const name of ["coinRewards", "coinBonusBases"] as const) {
+    if (!(name in s)) continue;
+    const rewards = (s as Record<string, unknown>)[name];
+    if (
+      !rewards ||
+      typeof rewards !== "object" ||
+      Array.isArray(rewards) ||
+      !Object.entries(rewards).every(
+        ([key, amount]) => key.length <= 500 && validTaskCoins(amount),
+      )
+    )
+      throw new Error("Coins 資料損壞");
+  }
   for (const t of s.tasks) {
     if (
       !t ||
       typeof t.id !== "string" ||
       typeof t.title !== "string" ||
       typeof t.note !== "string" ||
+      (t.coins !== undefined && !validTaskCoins(t.coins)) ||
       !categories.includes(t.category) ||
       !frequencies.some((f) => f.key === t.frequency) ||
       !/^\d{4}-\d{2}-\d{2}$/.test(t.createdAt) ||
@@ -198,6 +312,27 @@ export function readStore(raw: string): Store {
       !t.completed.every((k: unknown) => typeof k === "string")
     )
       throw new Error("任務資料損壞");
+    if (
+      t.frequency === "once" &&
+      (t.completed.length > 1 ||
+        t.completed.some((key: string) => key !== "once"))
+    )
+      throw new Error("單次任務只能完成一次");
+    if (
+      t.completionDates !== undefined &&
+      (!t.completionDates ||
+        typeof t.completionDates !== "object" ||
+        Array.isArray(t.completionDates) ||
+        !Object.entries(t.completionDates).every(
+          ([key, value]) =>
+            typeof value === "string" &&
+            validCalendarDate(value) &&
+            t.completed.includes(key) &&
+            periodKey(localDate(value), t.frequency) === key,
+        ))
+    )
+      throw new Error("任務完成日期損壞");
   }
+  if ("shop" in s) readShop(s.shop);
   return s as Store;
 }

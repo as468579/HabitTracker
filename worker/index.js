@@ -6,11 +6,11 @@ export default {
       return recordsApi(request, env.DB);
     if (url.pathname === "/api/expenses/status")
       return Response.json(
-        { configured: false },
+        { configured: false, provider: "hermes" },
         { headers: { "Cache-Control": "no-store" } },
       );
     if (url.pathname.startsWith("/api/"))
-      return Response.json({ error: "OpenClaw 尚未設定" }, { status: 503 });
+      return Response.json({ error: "此版本尚未連接 Hermes" }, { status: 503 });
     return env.ASSETS.fetch(request);
   },
 };

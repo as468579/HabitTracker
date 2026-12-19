@@ -16,7 +16,7 @@ export type ExpenseDraft = {
 };
 export type Expense = ExpenseDraft & {
   id: string;
-  source: "manual" | "openclaw";
+  source: "manual" | "openclaw" | "hermes";
   createdAt: string;
   requestId?: string;
 };
@@ -25,6 +25,7 @@ export type ChatMessage = {
   role: "user" | "assistant";
   text: string;
   createdAt: string;
+  localDate?: string;
   requestId?: string;
   state?: "waiting" | "failed" | "recorded" | "clarification";
   entryIds?: string[];
@@ -99,7 +100,7 @@ export function money(amountMinor: number) {
 }
 export function validateAgentPlan(value: unknown): AgentPlan {
   if (!value || typeof value !== "object")
-    throw new Error("OpenClaw 回傳資料無法辨識，尚未記帳。");
+    throw new Error("Agent 回傳資料無法辨識，尚未記帳。");
   const v = value as Record<string, unknown>;
   if (
     v.kind === "clarify" &&
@@ -115,7 +116,7 @@ export function validateAgentPlan(value: unknown): AgentPlan {
     v.entries.length <= 20
   )
     return { kind: "record", entries: v.entries.map(validateExpense) };
-  throw new Error("OpenClaw 回傳資料不完整，尚未記帳。");
+  throw new Error("Agent 回傳資料不完整，尚未記帳。");
 }
 export function applyAgentPlan(
   store: ExpenseStore,
@@ -134,7 +135,13 @@ export function applyAgentPlan(
       ? plan.entries.map((entry, i): Expense => ({
           ...entry,
           id: `${requestId}:${i}`,
-          source: "openclaw",
+          source:
+            raw &&
+            typeof raw === "object" &&
+            "provider" in raw &&
+            raw.provider === "hermes"
+              ? "hermes"
+              : "openclaw",
           createdAt: now,
           requestId,
         }))
@@ -176,14 +183,18 @@ export function readExpenseStore(raw: string): ExpenseStore {
     !Array.isArray(v.entries)
   )
     throw new Error("無法讀取消費資料。");
+  const entryIds = new Set<string>();
   for (const e of v.entries) {
     validateExpense(e);
     if (
       typeof e.id !== "string" ||
+      !e.id.trim() ||
+      entryIds.has(e.id) ||
       typeof e.createdAt !== "string" ||
-      !["manual", "openclaw"].includes(e.source)
+      !["manual", "openclaw", "hermes"].includes(e.source)
     )
       throw new Error("消費紀錄格式不正確。");
+    entryIds.add(e.id);
   }
   for (const m of v.messages)
     if (
@@ -191,6 +202,7 @@ export function readExpenseStore(raw: string): ExpenseStore {
       typeof m.id !== "string" ||
       !["user", "assistant"].includes(m.role) ||
       typeof m.text !== "string" ||
+      (m.localDate !== undefined && !validExpenseDate(m.localDate)) ||
       typeof m.createdAt !== "string"
     )
       throw new Error("聊天紀錄格式不正確。");

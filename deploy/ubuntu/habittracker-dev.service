@@ -1,0 +1,27 @@
+[Unit]
+Description=HabitTracker Dev (on demand)
+After=network-online.target
+
+[Service]
+User=habittracker-dev
+Group=habittracker-dev
+WorkingDirectory=/srv/habittracker-dev/current
+EnvironmentFile=/srv/habittracker-dev/config/app.env
+ExecStart=/srv/habittracker-dev/node --max-old-space-size=64 server/ubuntu.cjs --dev
+RuntimeMaxSec=4h
+Restart=no
+TimeoutStopSec=10s
+MemoryMax=128M
+MemorySwapMax=0
+CPUQuota=25%
+Nice=10
+OOMScoreAdjust=500
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/srv/habittracker-dev/data
+InaccessiblePaths=/srv/habittracker-dev/config
+ProtectProc=invisible
+CapabilityBoundingSet=

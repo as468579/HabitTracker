@@ -1,6 +1,6 @@
 # HabitTracker Web App
 
-正式網址：https://habittracker.beneficiallapwing1.chatgpt.site/
+目前正式網址為 [HabitTracker](https://habit-tracker.jrstudio-sw.com/)。以下保留早期 Sites 部署的說明。
 
 這是 Expo / React Native Web PWA，可從 Safari 或 Chrome 的分享選單加入 iPhone 主畫面。登入同一個 ChatGPT 帳號即可在手機與電腦同步任務、完成紀錄、聊天及消費資料。
 

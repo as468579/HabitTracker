@@ -1,0 +1,24 @@
+[Unit]
+Description=HabitTracker private web application
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/habittracker/current
+EnvironmentFile=/home/ubuntu/habittracker/config/app.env
+ExecStart=/home/ubuntu/.nvm/versions/node/v22.22.3/bin/node --max-old-space-size=96 server/ubuntu.cjs
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/ubuntu/habittracker/data
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

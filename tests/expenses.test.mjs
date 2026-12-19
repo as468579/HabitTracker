@@ -1,4 +1,5 @@
 import test from "node:test";
+import { Buffer } from "node:buffer";
 import assert from "node:assert/strict";
 import {
   applyAgentPlan,
@@ -12,8 +13,62 @@ import {
 import openclaw from "../server/openclaw.cjs";
 import expenseApi from "../server/expense-api.cjs";
 import { Readable } from "node:stream";
+import {
+  expenseChatRequest,
+  pendingExpenseMessage,
+} from "../src/expense-chat-request.ts";
+
+test("expense retries keep the send date after reload, including legacy messages", () => {
+  const sentAt = new Date(2026, 11, 31, 23, 58);
+  const msg = pendingExpenseMessage("pending-123", "昨天午餐120", sentAt);
+  assert.equal(msg.localDate, "2026-12-31");
+  const retryDate = (message) => {
+    const store = readExpenseStore(
+      JSON.stringify({
+        ...emptyExpenseStore(),
+        messages: [{ ...message, state: "failed" }],
+      }),
+    );
+    return JSON.parse(expenseChatRequest(store.messages, 0)).today;
+  };
+  assert.equal(retryDate(msg), "2026-12-31");
+  assert.equal(retryDate({ ...msg, localDate: undefined }), "2026-12-31");
+  // A different device's timezone must not change the captured calendar day.
+  assert.equal(
+    retryDate({ ...msg, createdAt: "2027-01-01T04:58:00Z" }),
+    "2026-12-31",
+  );
+  assert.throws(() => retryDate({ ...msg, localDate: "2026-02-30" }));
+});
+
+test("long Chinese history stays off the Hermes wire and fits local preview requests", () => {
+  const history = Array.from({ length: 12 }, (_, i) => ({
+    id: String(i),
+    role: i % 2 ? "assistant" : "user",
+    text: i % 2 ? "花了多少？" : "茶".repeat(1900),
+    createdAt: "2026-12-17T03:00:00Z",
+  }));
+  const last = pendingExpenseMessage("latest-123", "120元");
+  const messages = [...history, last];
+  assert.ok(Buffer.byteLength(JSON.stringify(history)) > 32000);
+  const hermes = expenseChatRequest(messages, history.length);
+  assert.deepEqual(JSON.parse(hermes), {
+    requestId: last.requestId,
+    today: last.localDate,
+    message: "120元",
+  });
+  const preview = expenseChatRequest(messages, history.length, true);
+  assert.ok(Buffer.byteLength(preview) <= 32000);
+  const kept = JSON.parse(preview).history;
+  assert.ok(kept.length > 0 && kept.length < history.length);
+  assert.deepEqual(
+    kept,
+    history.slice(-kept.length).map(({ role, text }) => ({ role, text })),
+  );
+});
+
 test("local expense API rejects foreign origins, host rebinding and malformed requests", async () => {
-  const handle = expenseApi.createExpenseApi();
+  const handle = expenseApi.createExpenseApi({});
   const invoke = async (request) => {
     let status, data, headers;
     const res = {
@@ -58,6 +113,16 @@ test("local expense API rejects foreign origins, host rebinding and malformed re
     ).status,
     415,
   );
+  const localStatus = await invoke({
+    url: "/api/expenses/status",
+    method: "GET",
+    headers: { host: "localhost:8083" },
+  });
+  assert.deepEqual(localStatus.data, {
+    configured: false,
+    provider: "hermes",
+    inlineHistory: true,
+  });
   const req = Object.assign(
     Readable.from([
       new TextEncoder().encode(JSON.stringify({ requestId: "bad" })),
@@ -92,6 +157,29 @@ const waiting = () => ({
     },
   ],
 });
+test("Hermes plans preserve provider attribution and remain idempotent after reload", () => {
+  const original = waiting();
+  const requestId = original.messages[0].requestId;
+  const recorded = applyAgentPlan(
+    original,
+    requestId,
+    { kind: "record", entries: [draft], provider: "hermes" },
+    "2026-12-07T00:00:00.000Z",
+  );
+  assert.equal(recorded.entries[0].source, "hermes");
+  const restored = readExpenseStore(JSON.stringify(recorded));
+  assert.deepEqual(restored, recorded);
+  assert.equal(
+    applyAgentPlan(
+      restored,
+      requestId,
+      { kind: "record", entries: [draft], provider: "hermes" },
+      "2026-12-07T01:00:00.000Z",
+    ),
+    restored,
+  );
+});
+
 test("currency amounts use integer minor units with strict decimal parsing", () => {
   assert.equal(parseAmount("65.5"), 6550);
   assert.equal(parseAmount("1,234.56"), 123456);

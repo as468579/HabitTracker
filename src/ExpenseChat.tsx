@@ -18,6 +18,10 @@ import { Feather } from "@expo/vector-icons";
 import type { AppTheme, UiStyles } from "./theme";
 import { useThemedStyles } from "./Appearance";
 import {
+  expenseChatRequest,
+  pendingExpenseMessage,
+} from "./expense-chat-request";
+import {
   applyAgentPlan,
   emptyExpenseStore,
   Expense,
@@ -86,21 +90,24 @@ function Action({
   );
 }
 
-export default function ExpenseChat() {
-  const { theme, styles: s } = useThemedStyles(createStyles);
-  const { width } = useWindowDimensions();
-  const wide = width >= 1100;
+export function useExpenseSession() {
   const cloud = useCloudStore(expenseTransport, emptyExpenseStore());
   const { data: store, ready } = cloud;
   const loadFailed = cloud.blocked || cloud.busy;
   const current = useRef(store);
   const currentRevision = useRef(cloud.revision);
   const [error, setError] = useState("");
-  const [inRoom, setInRoom] = useState(false);
+  const draftRequest = useRef<ReturnType<typeof pendingExpenseMessage> | null>(
+    null,
+  );
+  const [activeRequest, setActiveRequest] = useState("");
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
   const [connected, setConnected] = useState(false);
+  const provider = "Hermes";
+  const [inlineHistory, setInlineHistory] = useState(false);
+  const [unknown, setUnknown] = useState(true);
   const [checking, setChecking] = useState(true);
   const [editor, setEditorRaw] = useState<Expense | "new" | null>(null);
   const editorRevision = useRef(0);
@@ -111,7 +118,7 @@ export default function ExpenseChat() {
   const [deleting, setDeleting] = useState<Expense | null>(null);
   const alive = useRef(true);
   const abort = useRef<AbortController | null>(null);
-  const chatScroll = useRef<ComponentRef<typeof ScrollView>>(null);
+
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -130,10 +137,19 @@ export default function ExpenseChat() {
     })
       .then((response) => (response.ok ? response.json() : null))
       .then((body) => {
-        if (alive.current) setConnected(body?.configured === true);
+        if (alive.current) {
+          setConnected(body?.provider === "hermes" && body.configured === true);
+          setUnknown(
+            body?.provider !== "hermes" || typeof body.configured !== "boolean",
+          );
+          setInlineHistory(body?.inlineHistory === true);
+        }
       })
       .catch(() => {
-        if (alive.current) setConnected(false);
+        if (alive.current) {
+          setConnected(false);
+          setUnknown(true);
+        }
       })
       .finally(() => {
         if (alive.current) setChecking(false);
@@ -151,15 +167,17 @@ export default function ExpenseChat() {
     current.current = next;
     currentRevision.current = cloud.controller.getSnapshot().revision;
   }
+  const connectionLabel = unknown
+    ? "無法確認 Hermes 連線狀態"
+    : "Hermes 待連線";
   async function processMessage(requestId: string) {
     const snapshot = current.current;
     const index = snapshot.messages.findIndex(
       (m) => m.requestId === requestId && m.role === "user",
     );
     if (index < 0) return;
-    const message = snapshot.messages[index];
     if (!connected) {
-      setError("訊息已保存為待處理；OpenClaw 尚未連線，目前沒有自動記帳。");
+      setError(`訊息已保存為待處理；${connectionLabel}，目前沒有自動記帳。`);
       return;
     }
     const controller = new AbortController();
@@ -170,20 +188,11 @@ export default function ExpenseChat() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,
-        body: JSON.stringify({
-          requestId,
-          message: message.text,
-          today: todayKey(),
-          history: snapshot.messages
-            .slice(0, index)
-            .filter((m) => m.state !== "waiting" && m.state !== "failed")
-            .slice(-12)
-            .map((m) => ({ role: m.role, text: m.text })),
-        }),
+        body: expenseChatRequest(snapshot.messages, index, inlineHistory),
       });
       const result = await response.json();
       if (!response.ok)
-        throw new Error(result.error || "OpenClaw 暫時無法處理，尚未記帳。");
+        throw new Error(result.error || `${provider} 暫時無法處理，尚未記帳。`);
       if (!alive.current) return;
       await persist(
         applyAgentPlan(
@@ -225,27 +234,28 @@ export default function ExpenseChat() {
     setBusy(true);
     setError("");
     try {
-      const requestId = retryId || id();
+      const message =
+        draftRequest.current?.text === text.trim()
+          ? draftRequest.current
+          : pendingExpenseMessage(id(), text);
+      const requestId = retryId || message.id;
+      setActiveRequest(requestId);
       if (!retryId) {
-        await persist({
-          ...current.current,
-          messages: [
-            ...current.current.messages,
-            {
-              id: requestId,
-              requestId,
-              role: "user",
-              text: text.trim(),
-              createdAt: new Date().toISOString(),
-              state: "waiting",
-            },
-          ],
-        });
+        draftRequest.current = message;
+        if (!current.current.messages.some((m) => m.id === requestId)) {
+          await persist({
+            ...current.current,
+            messages: [...current.current.messages, message],
+          });
+        }
+        draftRequest.current = null;
         if (alive.current) setText("");
       }
+      if (current.current.messages.some((m) => m.id === requestId + ":reply"))
+        return;
       await processMessage(requestId);
     } catch {
-      if (alive.current) setError("訊息保存失敗，尚未送出；請稍後再試。");
+      if (alive.current) setError("無法確認訊息是否已保存，請同步後重試。");
     } finally {
       lock.current = false;
       if (alive.current) setBusy(false);
@@ -273,6 +283,80 @@ export default function ExpenseChat() {
       setBusy(false);
     }
   }
+  function deleteExpense() {
+    if (lock.current || loadFailed || !deleting) return;
+    lock.current = true;
+    setBusy(true);
+    void persist({
+      ...current.current,
+      entries: current.current.entries.filter((e) => e.id !== deleting.id),
+    })
+      .then(() => setDeleting(null))
+      .catch(() => setError("刪除未保存，請稍後再試。"))
+      .finally(() => {
+        lock.current = false;
+        setBusy(false);
+      });
+  }
+  return {
+    store,
+    ready,
+    cloud,
+    text,
+    setText,
+    busy,
+    error,
+    loadFailed,
+    connected,
+    connectionLabel,
+    checking,
+    checkConnection,
+    provider,
+    editor,
+    setEditor,
+    deleting,
+    setDeleting,
+    deleteExpense,
+    saveExpense,
+    send,
+    activeRequest,
+  };
+}
+
+export default function ExpenseChat({
+  session,
+  compact = false,
+}: {
+  session: ReturnType<typeof useExpenseSession>;
+  compact?: boolean;
+}) {
+  const {
+    store,
+    ready,
+    cloud,
+    text,
+    setText,
+    busy,
+    error,
+    loadFailed,
+    connected,
+    connectionLabel,
+    checking,
+    checkConnection,
+    provider,
+    editor,
+    setEditor,
+    deleting,
+    setDeleting,
+    deleteExpense,
+    saveExpense,
+    send,
+    activeRequest,
+  } = session;
+  const { theme, styles: s } = useThemedStyles(createStyles);
+  const { width } = useWindowDimensions();
+  const wide = width >= 1100;
+  const chatScroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const today = todayKey();
   const month = today.slice(0, 7);
   const entries = [...store.entries].sort(
@@ -294,102 +378,179 @@ export default function ExpenseChat() {
         <Text style={s.caption}>載入中…</Text>
       </View>
     );
-  return (
-    <View style={{ gap: 20 }}>
-      <View style={s.connection}>
-        <View
-          style={[
-            s.dot,
-            {
-              backgroundColor: connected
-                ? theme.colors.green
-                : theme.colors.orange,
-            },
-          ]}
+  const composer = (
+    <KeyboardAvoidingView
+      behavior={Platform.OS === "ios" ? "padding" : undefined}
+    >
+      <View style={s.composer}>
+        <TextInput
+          accessibilityLabel="消費聊天訊息"
+          placeholder="例如：午餐 120，咖啡 65"
+          placeholderTextColor={theme.colors.muted}
+          value={text}
+          onChangeText={setText}
+          maxLength={2000}
+          enterKeyHint="send"
+          returnKeyType="send"
+          onSubmitEditing={() => void send()}
+          style={s.composeInput}
+          editable={!busy && !loadFailed}
         />
-        <View style={{ flex: 1 }}>
-          <Text style={s.connectionTitle}>
-            {checking
-              ? "正在檢查連線…"
-              : connected
-                ? "OpenClaw 已設定"
-                : "OpenClaw 待連線"}
-          </Text>
-          <Text style={s.caption}>
-            {connected
-              ? "送出訊息後，會交由 OpenClaw agent 辨識並記錄消費。"
-              : "未啟用自動記帳，可保存訊息或手動新增。"}
-          </Text>
-        </View>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="重新檢查 OpenClaw 連線"
-          onPress={() => {
-            setChecking(true);
-            void checkConnection();
-          }}
-          style={s.iconButton}
+          accessibilityLabel="送出消費訊息"
+          disabled={busy || !text.trim() || loadFailed}
+          onPress={() => void send()}
+          style={[
+            s.send,
+            (busy || !text.trim() || loadFailed) && { opacity: 0.4 },
+          ]}
         >
-          <Glyph name="refresh-cw" size={16} />
+          <Glyph name="arrow-up" color={theme.colors.onPrimary} size={19} />
         </Pressable>
       </View>
-      {error || cloud.error ? (
-        <View style={s.error}>
-          <Glyph name="info" color={theme.colors.orange} size={16} />
-          <Text
-            style={{
-              color: theme.colors.orange,
-              fontSize: 12 * theme.textScale,
-              lineHeight: 20 * theme.textScale,
-              flex: 1,
-            }}
-          >
-            {error || cloud.error}
-          </Text>
-        </View>
-      ) : null}
-      <View style={s.metrics}>
-        {[
-          { name: "今日支出", value: money(todayTotal), hint: today },
-          {
-            name: "本月支出",
-            value: money(monthTotal),
-            hint: `${monthEntries.length} 筆消費 · TWD`,
-          },
-          { name: "待處理訊息", value: String(waiting), hint: "尚未自動記帳" },
-        ].map((item) => (
-          <View key={item.name} style={s.metric}>
-            <Text style={s.caption}>{item.name}</Text>
-            <Text style={s.metricValue}>{item.value}</Text>
-            <Text style={s.tiny}>{item.hint}</Text>
-          </View>
-        ))}
-      </View>
-      <View style={[s.columns, !wide && { flexDirection: "column" }]}>
-        <View style={[s.chatCard, { flex: 1.4 }]}>
-          {!inRoom ? (
-            <View style={s.lobby}>
-              <View style={s.lobbyIcon}>
-                <Glyph name="message-circle" size={31} />
-              </View>
-              <Text style={s.roomTitle}>記帳聊天室</Text>
-              <Text style={s.caption}>
-                輸入品項與金額，例如：午餐 120，咖啡 65
+      {!compact && (
+        <Text style={s.composerNote}>
+          {connected ? "預設幣別 TWD" : "尚未連線，訊息只保存為待處理。"}
+        </Text>
+      )}
+    </KeyboardAvoidingView>
+  );
+  const reply = store.messages.find((m) => m.id === activeRequest + ":reply");
+  const pending = store.messages.find((m) => m.id === activeRequest);
+  return (
+    <View style={{ gap: 20 }}>
+      {compact ? (
+        <View style={s.quick}>
+          <Text style={s.bold}>快速記帳</Text>
+          {(error || cloud.error || busy || reply || pending) && (
+            <ScrollView
+              style={{ maxHeight: 112 }}
+              keyboardShouldPersistTaps="handled"
+            >
+              <Text accessibilityLiveRegion="polite" style={s.caption}>
+                {error ||
+                  cloud.error ||
+                  (busy
+                    ? "處理中…"
+                    : reply?.entryIds?.length
+                      ? "已入帳"
+                      : reply?.text || "訊息已保存，待處理")}
               </Text>
-              <Action
-                label={
-                  store.messages.length ? "回到記帳聊天室" : "進入記帳聊天室"
-                }
-                onPress={() => setInRoom(true)}
-              />
+              {reply?.entryIds?.map((key) => {
+                const entry = store.entries.find((e) => e.id === key);
+                return (
+                  entry && (
+                    <Action
+                      key={key}
+                      secondary
+                      label={entry.item + " · " + money(entry.amountMinor)}
+                      onPress={() => setEditor(entry)}
+                    />
+                  )
+                );
+              })}
+              {cloud.blocked && (
+                <Action
+                  secondary
+                  label="重新同步"
+                  onPress={() => void cloud.controller.refresh()}
+                />
+              )}
+              {pending && !reply && !busy && !connected && (
+                <Action
+                  secondary
+                  label="重新檢查 Hermes 連線"
+                  onPress={() => void checkConnection()}
+                />
+              )}
+              {pending && !reply && !busy && connected && !loadFailed && (
+                <Action
+                  secondary
+                  label="重試"
+                  onPress={() => void send(pending.requestId)}
+                />
+              )}
+            </ScrollView>
+          )}
+          {composer}
+        </View>
+      ) : (
+        <>
+          <View style={s.connection}>
+            <View
+              style={[
+                s.dot,
+                {
+                  backgroundColor: connected
+                    ? theme.colors.green
+                    : theme.colors.orange,
+                },
+              ]}
+            />
+            <View style={{ flex: 1 }}>
+              <Text style={s.connectionTitle}>
+                {checking
+                  ? "正在檢查連線…"
+                  : connected
+                    ? `${provider} 可連線`
+                    : connectionLabel}
+              </Text>
               <Text style={s.caption}>
-                {store.messages.length
-                  ? `${store.messages.length} 則訊息`
-                  : "預設幣別 TWD"}
+                {connected
+                  ? `送出訊息後，會交由 ${provider} 辨識並記錄消費。`
+                  : "未啟用自動記帳，可保存訊息或手動新增。"}
               </Text>
             </View>
-          ) : (
-            <>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`重新檢查 ${provider} 連線`}
+              onPress={() => {
+                void checkConnection();
+              }}
+              style={s.iconButton}
+            >
+              <Glyph name="refresh-cw" size={16} />
+            </Pressable>
+          </View>
+          {error || cloud.error ? (
+            <View style={s.error}>
+              <Glyph name="info" color={theme.colors.orange} size={16} />
+              <Text
+                style={{
+                  color: theme.colors.orange,
+                  fontSize: 12 * theme.textScale,
+                  lineHeight: 20 * theme.textScale,
+                  flex: 1,
+                }}
+              >
+                {error || cloud.error}
+              </Text>
+            </View>
+          ) : null}
+          <View style={s.metrics}>
+            {[
+              { name: "今日支出", value: money(todayTotal), hint: today },
+              {
+                name: "本月支出",
+                value: money(monthTotal),
+                hint: `${monthEntries.length} 筆消費 · TWD`,
+              },
+              {
+                name: "待處理訊息",
+                value: String(waiting),
+                hint: "尚未自動記帳",
+              },
+            ].map((item) => (
+              <View key={item.name} style={s.metric}>
+                <Text style={s.caption}>{item.name}</Text>
+                <Text style={s.metricValue}>{item.value}</Text>
+                <Text style={s.tiny}>{item.hint}</Text>
+              </View>
+            ))}
+          </View>
+          <View style={[s.columns, !wide && { flexDirection: "column" }]}>
+            <View style={[s.chatCard, { flex: 1.4 }]}>
               <View style={s.roomHeader}>
                 <View style={s.row}>
                   <View style={s.botIcon}>
@@ -398,20 +559,10 @@ export default function ExpenseChat() {
                   <View>
                     <Text style={s.bold}>日常記帳室</Text>
                     <Text style={s.tiny}>
-                      {connected
-                        ? "由 OpenClaw agent 處理"
-                        : "OpenClaw 尚未連線"}
+                      {connected ? `由 ${provider} 處理` : connectionLabel}
                     </Text>
                   </View>
                 </View>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="離開記帳聊天室"
-                  onPress={() => setInRoom(false)}
-                  style={s.iconButton}
-                >
-                  <Glyph name="log-out" color={theme.colors.muted} size={18} />
-                </Pressable>
               </View>
               <ScrollView
                 ref={chatScroll}
@@ -504,7 +655,7 @@ export default function ExpenseChat() {
                             ]}
                           >
                             {connected
-                              ? "重新交給 OpenClaw 處理"
+                              ? `重新交給 ${provider} 處理`
                               : "連線後可重試"}
                           </Text>
                         </Pressable>
@@ -518,115 +669,90 @@ export default function ExpenseChat() {
                       size="small"
                     />
                     <Text style={s.caption}>
-                      {connected ? "正在交由 OpenClaw 整理…" : "正在保存訊息…"}
+                      {connected
+                        ? `正在交由 ${provider} 整理…`
+                        : "正在保存訊息…"}
                     </Text>
                   </View>
                 )}
               </ScrollView>
-              <KeyboardAvoidingView
-                behavior={Platform.OS === "ios" ? "padding" : undefined}
-              >
-                <View style={s.composer}>
-                  <TextInput
-                    accessibilityLabel="消費聊天訊息"
-                    placeholder="例如：午餐 120，咖啡 65"
-                    placeholderTextColor={theme.colors.muted}
-                    value={text}
-                    onChangeText={setText}
-                    maxLength={2000}
-                    multiline
-                    style={s.composeInput}
-                    editable={!busy && !loadFailed}
-                  />
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="送出消費訊息"
-                    disabled={busy || !text.trim() || loadFailed}
-                    onPress={() => void send()}
-                    style={[
-                      s.send,
-                      (busy || !text.trim() || loadFailed) && { opacity: 0.4 },
-                    ]}
-                  >
-                    <Glyph
-                      name="arrow-up"
-                      color={theme.colors.onPrimary}
-                      size={19}
-                    />
-                  </Pressable>
+              {composer}
+            </View>
+            <View style={[s.ledger, { flex: 1 }]}>
+              <View style={s.between}>
+                <View>
+                  <Text style={s.bold}>消費明細</Text>
                 </View>
-                <Text style={s.composerNote}>
-                  {connected
-                    ? "預設幣別 TWD"
-                    : "尚未連線，訊息只保存為待處理。"}
-                </Text>
-              </KeyboardAvoidingView>
-            </>
-          )}
-        </View>
-        <View style={[s.ledger, { flex: 1 }]}>
-          <View style={s.between}>
-            <View>
-              <Text style={s.bold}>消費明細</Text>
-            </View>
-            <Pressable
-              accessibilityRole="button"
-              disabled={busy || loadFailed}
-              onPress={() => setEditor("new")}
-              style={s.iconButton}
-            >
-              <Glyph name="plus" />
-              <Text style={s.link}>手動新增</Text>
-            </Pressable>
-          </View>
-          {entries.length ? (
-            <ScrollView
-              style={{ maxHeight: 490 }}
-              contentContainerStyle={{ paddingTop: 14 }}
-            >
-              {entries.map((entry) => (
                 <Pressable
-                  key={entry.id}
                   accessibilityRole="button"
-                  accessibilityLabel={`編輯消費 ${entry.item}`}
-                  onPress={() => setEditor(entry)}
-                  style={s.ledgerRow}
+                  disabled={busy || loadFailed}
+                  onPress={() => setEditor("new")}
+                  style={s.iconButton}
                 >
-                  <View style={s.categoryIcon}>
-                    <Glyph
-                      name={
-                        entry.category === "餐飲"
-                          ? "coffee"
-                          : entry.category === "交通"
-                            ? "navigation"
-                            : "shopping-bag"
-                      }
-                      size={17}
-                    />
-                  </View>
-                  <View style={{ flex: 1, gap: 5 }}>
-                    <Text style={s.bold}>{entry.item}</Text>
-                    <Text style={s.tiny}>
-                      {entry.date} · {entry.category} ·{" "}
-                      {entry.source === "openclaw" ? "OpenClaw" : "手動"}
-                    </Text>
-                  </View>
-                  <Text style={s.amount}>{money(entry.amountMinor)}</Text>
+                  <Glyph name="plus" />
+                  <Text style={s.link}>手動新增</Text>
                 </Pressable>
-              ))}
-            </ScrollView>
-          ) : (
-            <View style={s.empty}>
-              <Glyph name="book-open" size={29} color={theme.colors.muted} />
-              <Text style={s.bold}>還沒有消費紀錄</Text>
+              </View>
+              {entries.length ? (
+                <ScrollView
+                  style={{ maxHeight: 490 }}
+                  contentContainerStyle={{ paddingTop: 14 }}
+                >
+                  {entries.map((entry) => (
+                    <Pressable
+                      key={entry.id}
+                      accessibilityRole="button"
+                      accessibilityLabel={`編輯消費 ${entry.item}`}
+                      onPress={() => setEditor(entry)}
+                      style={s.ledgerRow}
+                    >
+                      <View style={s.categoryIcon}>
+                        <Glyph
+                          name={
+                            entry.category === "餐飲"
+                              ? "coffee"
+                              : entry.category === "交通"
+                                ? "navigation"
+                                : "shopping-bag"
+                          }
+                          size={17}
+                        />
+                      </View>
+                      <View style={{ flex: 1, gap: 5 }}>
+                        <Text style={s.bold}>{entry.item}</Text>
+                        <Text style={s.tiny}>
+                          {entry.date} · {entry.category} ·{" "}
+                          {entry.source === "hermes"
+                            ? "Hermes"
+                            : entry.source === "openclaw"
+                              ? "OpenClaw"
+                              : "手動"}
+                        </Text>
+                      </View>
+                      <Text style={s.amount}>{money(entry.amountMinor)}</Text>
+                    </Pressable>
+                  ))}
+                </ScrollView>
+              ) : (
+                <View style={s.empty}>
+                  <Glyph
+                    name="book-open"
+                    size={29}
+                    color={theme.colors.muted}
+                  />
+                  <Text style={s.bold}>還沒有消費紀錄</Text>
+                </View>
+              )}
+              <View style={s.ledgerFoot}>
+                <Glyph name="lock" size={12} color={theme.colors.muted} />
+                <Text style={s.tiny}>
+                  紀錄保存在雲端，同一帳號可跨裝置同步。
+                </Text>
+              </View>
             </View>
-          )}
-          <View style={s.ledgerFoot}>
-            <Glyph name="lock" size={12} color={theme.colors.muted} />
-            <Text style={s.tiny}>紀錄保存在雲端，同一帳號可跨裝置同步。</Text>
           </View>
-        </View>
-      </View>
+        </>
+      )}
       {editor && (
         <ExpenseEditor
           entry={editor}
@@ -662,23 +788,7 @@ export default function ExpenseChat() {
               <Action
                 label="確認刪除"
                 disabled={busy}
-                onPress={() => {
-                  if (lock.current || loadFailed || !deleting) return;
-                  lock.current = true;
-                  setBusy(true);
-                  void persist({
-                    ...current.current,
-                    entries: current.current.entries.filter(
-                      (e) => e.id !== deleting.id,
-                    ),
-                  })
-                    .then(() => setDeleting(null))
-                    .catch(() => setError("刪除未保存，請稍後再試。"))
-                    .finally(() => {
-                      lock.current = false;
-                      setBusy(false);
-                    });
-                }}
+                onPress={deleteExpense}
               />
             </View>
           </View>
@@ -832,6 +942,7 @@ function ExpenseEditor({
 }
 function createStyles(theme: AppTheme, ui: UiStyles) {
   return StyleSheet.create({
+    quick: { ...ui.card, padding: theme.spacing.md, gap: 4 },
     loading: { padding: 50, alignItems: "center", gap: 15 },
     connection: {
       flexDirection: "row",
@@ -863,21 +974,6 @@ function createStyles(theme: AppTheme, ui: UiStyles) {
     metricValue: { ...ui.metricNumber, marginVertical: 9 },
     columns: { flexDirection: "row", gap: theme.spacing.xl },
     chatCard: { ...ui.card, overflow: "hidden", padding: 0 },
-    lobby: {
-      paddingVertical: 40,
-      paddingHorizontal: 24,
-      alignItems: "center",
-      gap: 17,
-    },
-    lobbyIcon: {
-      width: 67,
-      height: 67,
-      backgroundColor: theme.colors.mint,
-      borderRadius: 23,
-      alignItems: "center",
-      justifyContent: "center",
-      marginBottom: 6,
-    },
     roomTitle: { ...ui.sectionTitle },
     description: { ...ui.body, textAlign: "center", marginVertical: 6 },
     action: { ...ui.button },
